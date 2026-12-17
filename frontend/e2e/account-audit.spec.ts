@@ -13,7 +13,7 @@ async function login(page: any, username: string, password: string) {
   if (/\/tenants$/.test(page.url())) {
     const targetTenant = process.env.E2E_MUTATION_TENANT_SLUG;
     const rowName = targetTenant
-      ? new RegExp(targetTenant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      ? `(${targetTenant})`
       : /默认租户/;
     await page.getByRole('row', { name: rowName }).getByRole('button', { name: '查看用户' }).click();
   } else if (/\/tenant-select$/.test(page.url())) {
