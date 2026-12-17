@@ -1,3 +1,4 @@
+import ReportButton from './ReportButton';
 import { ModelButton } from './Scoring';
 import dayjs from 'dayjs';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -34,12 +35,12 @@ export default function Register({ actions = false }: { actions?: boolean }) {
   const page = positive(params.get('page')) ?? 1;
   const pageSize = positive(params.get('pageSize'), 100) ?? 20;
   const title = actions ? '整改行动' : '风险台账';
-  useEffect(() => {
-    let current = true;
-    const keys = actions ? ['status', 'overdue', 'ownerDepartmentId', 'ownerUserId'] :
+  const keys = actions ? ['status', 'overdue', 'ownerDepartmentId', 'ownerUserId'] :
       ['status', 'overdue', 'ownerDepartmentId', 'riskLevel', 'discoverySource', 'creationMode', 'treatmentStrategy',
         'source','sourceId','metric', 'month', 'event', 'taskId', 'dateFrom', 'dateTo', 'mine', 'keyword'];
-    const query = Object.fromEntries([...params].filter(([key]) => keys.includes(key)));
+  const query = Object.fromEntries([...params].filter(([key]) => keys.includes(key)));
+  useEffect(() => {
+    let current = true;
     setLoading(true);
     setError('');
     setRows([]);
@@ -67,6 +68,7 @@ export default function Register({ actions = false }: { actions?: boolean }) {
   return <div className="risk-register">
     <Space wrap style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
       <Typography.Title level={3} style={{ margin: 0 }}>{location.state?.legacy && !actions ? '风险与整改' : title}</Typography.Title>
+      {!actions && <ReportButton filters={query} />}
       {!actions && can('risks', 'create') && <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/risk-management/risks/new')}>新增风险</Button>}
     </Space>
     {!actions && get('sourceId') && <Tag closable onClose={()=>applyFilters({source:undefined,sourceId:undefined})}>关联来源 · {get('source')==='finding'?'评估不符合项':get('source')==='problem'?'账户问题':'产品档案'} · {get('sourceId')?.slice(0,8)}</Tag>}

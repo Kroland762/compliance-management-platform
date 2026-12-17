@@ -1,5 +1,6 @@
+import ReportButton from './ReportButton';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Card, Empty, Skeleton, Typography } from 'antd';
+import { Alert, Button, Card, Empty, Skeleton, Space, Typography } from 'antd';
 import { ArrowRightOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import apiClient from '../../api/client';
@@ -64,7 +65,7 @@ export default function Dashboard() {
     <header>
       <div><Typography.Title level={3} style={{ margin: 0 }}>风险驾驶舱</Typography.Title>
         <Typography.Text type="secondary">按当前账号可见范围统计，风险指标不含已取消记录。</Typography.Text></div>
-      <Button icon={<ReloadOutlined />} onClick={retry} loading={!summary && !error}>刷新统计</Button>
+      <Space wrap><ReportButton /><Button icon={<ReloadOutlined />} onClick={retry} loading={!summary && !error}>刷新统计</Button></Space>
     </header>
     {error ? <Alert type="error" showIcon message={error} action={<Button onClick={retry}>重试</Button>} /> :
       !summary ? <Skeleton active paragraph={{ rows: 7 }} /> : <>

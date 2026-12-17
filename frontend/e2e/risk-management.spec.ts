@@ -3,6 +3,15 @@ import { expect, test } from '@playwright/test';
 test('risk navigation, scoped dashboard, register drill-down and legacy bookmarks', async ({ page }, testInfo) => {
   const slug = process.env.E2E_MUTATION_TENANT_SLUG;
   test.skip(!slug, 'Requires an isolated tenant');
+  async function checkDownload(name: string, filename: string, filter: string) {
+    const file = page.waitForEvent('download');
+    const result = page.waitForResponse(r => r.url().includes('/api/export/risks?'));
+    await page.getByRole('button', { name }).click();
+    expect((await result).status()).toBe(200);
+    expect((await result).url()).toContain(filter);
+    expect((await file).suggestedFilename()).toBe(filename);
+    expect(await (await file).failure()).toBeNull();
+  }
   const errors: string[] = [];
   page.on('pageerror', err => errors.push(err.message));
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -20,6 +29,7 @@ test('risk navigation, scoped dashboard, register drill-down and legacy bookmark
   const data = (await summary.json()).data;
   expect(data.trend).toHaveLength(6);
   await expect(page.getByRole('heading', { name: '风险驾驶舱' })).toBeVisible();
+  await checkDownload('导出管理摘要', '风险管理摘要.xlsx', 'report=management');
   await page.getByRole("menuitem",{ name:/风险识别/ }).click();
   await expect(page.getByRole("heading",{name:"风险识别"})).toBeVisible();
   for(const name of ["账户审计问题","产品合规档案","评估不符合项"]){
@@ -48,6 +58,7 @@ test('risk navigation, scoped dashboard, register drill-down and legacy bookmark
   await link.click();
   expect((await (await list).json()).data.pagination.total).toBe(data.counts.total);
   await expect(page).toHaveURL(/risk-management\/risks\?metric=active/);
+  await checkDownload('导出台账', '风险台账.xlsx', 'metric=active');
   await page.getByRole('menuitem', { name: /我的风险待办/ }).click();
   await expect(page.getByRole('tab', { name: /待确认风险/ })).toBeVisible();
   await expect(page.getByRole('tab', { name: /待填写/ })).toHaveCount(0);

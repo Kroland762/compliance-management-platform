@@ -34,8 +34,9 @@ export const overdueAction = () => ({
   status: { [Op.notIn]: [RemediationActionStatus.COMPLETED, RemediationActionStatus.CANCELLED] },
 });
 
-export async function riskSummary(user: User) {
-  const scope = await access.riskScope(user);
+export async function riskSummary(user: User, forExport = false) {
+  const read = await access.riskScope(user);
+  const scope = forExport ? { [Op.and]: [read, await access.riskScope(user, 'export')] } : read;
   const visible = { [Op.and]: [scope, active] };
   const now = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', timeZone: config.businessTimeZone })
     .formatToParts(new Date());

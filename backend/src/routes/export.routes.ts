@@ -70,16 +70,15 @@ router.get('/tasks/:id', asyncHandler(async (req: Request, res: Response) => {
   );
 }));
 
-router.get('/risks', asyncHandler(async (req: Request, res: Response) => {
-  const riskAccessWhere = await objectAccessService.riskScope(req.user!);
+router.get('/risks', authorize('risks', 'read'), authorize('risks', 'export'), asyncHandler(async (req: Request, res: Response) => {
   await deliverExport(
     req,
     res,
     'export.risks',
     'risk_report',
     null,
-    'risk-summary.xlsx',
-    () => exportService.exportRisks(req.query, riskAccessWhere, {
+    req.query.report === 'management' ? 'risk-management.xlsx' : 'risk-summary.xlsx',
+    () => exportService.exportRisks(req.query, req.user!, {
       tenantName: req.tenant!.name,
       exportedBy: req.user!.username,
     }),

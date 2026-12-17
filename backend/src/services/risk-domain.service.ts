@@ -263,8 +263,7 @@ class RiskDomainService {
     }
   }
 
-  async list(query: Record<string, unknown>, user: RequestUser) {
-    const { page, pageSize } = parsePagination(query as any);
+  async listWhere(query: Record<string, unknown>, user: RequestUser) {
     const accessWhere = await objectAccessService.riskScope(user);
     const where: any = { [Op.and]: [accessWhere, ...dashboardFilters(query)] };
     if (query.source || query.sourceId) where[Op.and].push({id:{[Op.in]:await linkedIds(query.source,query.sourceId,user)}});
@@ -290,6 +289,12 @@ class RiskDomainService {
       { code: { [Op.iLike]: `%${query.keyword}%` } },
       { title: { [Op.iLike]: `%${query.keyword}%` } },
     ] });
+    return where;
+  }
+
+  async list(query: Record<string, unknown>, user: RequestUser) {
+    const { page, pageSize } = parsePagination(query as any);
+    const where = await this.listWhere(query, user);
     const { rows, count } = await RiskRecord.findAndCountAll({
       where,
       order: [['identifiedAt', 'DESC'], ['id', 'ASC']],

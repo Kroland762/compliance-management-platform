@@ -1,5 +1,9 @@
+import access from './object-access.service';
+import risksService from './risk-domain.service';
+import { Actor } from './workflow-policy';
+import { addRiskReports } from './risk-reports';
 import ExcelJS from 'exceljs';
-import { Op, type WhereOptions } from 'sequelize';
+import { Op } from 'sequelize';
 import {
   AuditTask,
   Department,
@@ -77,54 +81,43 @@ class ExportService {
 
   async exportRisks(
     filters: Record<string, unknown>,
-    riskAccessWhere: WhereOptions,
+    user: Actor,
     metadata: { tenantName: string; exportedBy: string },
   ): Promise<Buffer> {
-    const where: any = { [Op.and]: [riskAccessWhere] };
-    if (filters.status) where.status = filters.status;
-    if (filters.riskLevel) where.riskLevel = filters.riskLevel;
-    if (filters.treatmentStrategy) where.treatmentStrategy = filters.treatmentStrategy;
-    if (filters.ownerDepartmentId) where.ownerDepartmentId = filters.ownerDepartmentId;
-    if (filters.taskId) where.taskId = filters.taskId;
-    if (filters.creationMode) where.creationMode = filters.creationMode;
-    if (filters.discoverySource) where.discoverySource = filters.discoverySource;
-    if (filters.keyword) {
-      where[Op.and].push({ [Op.or]: [
-        { code: { [Op.iLike]: `%${filters.keyword}%` } },
-        { title: { [Op.iLike]: `%${filters.keyword}%` } },
-      ] });
-    }
-    const risks = await RiskRecord.findAll({ where, order: [['identifiedAt', 'DESC']] });
+    const management = filters.report === 'management';
+    const where = await risksService.listWhere(management ? { metric: 'active' } : filters, user);
+    where[Op.and].push(await access.riskScope(user, 'export'));
+    const risks = await RiskRecord.findAll({ where, order: [['identifiedAt', 'DESC'], ['id', 'ASC']] });
+    const codes = new Map(risks.map(risk => [risk.id, risk.code]));
+    const can = (key: keyof Actor["permissions"]) => user.permissions[key]?.includes('read');
     const riskIds = risks.map((risk) => risk.id);
     const taskIds = [...new Set(risks.map((risk) => risk.taskId).filter(Boolean))] as string[];
-    const tasks = taskIds.length
+    const tasks = can("tasks") && taskIds.length
       ? await AuditTask.findAll({
-        where: { id: { [Op.in]: taskIds } },
+        where: { [Op.and]: [await access.taskScope(user), { id: taskIds }] },
         include: [{ association: 'template', attributes: ['name'] }],
       })
       : [];
-    const [sources, impacts, links] = riskIds.length ? await Promise.all([
-      RiskSource.findAll({
-        where: { riskId: { [Op.in]: riskIds } },
-        include: [{ association: 'controlEvaluation' }],
-      }),
-      RiskAffectedAsset.findAll({
-        where: { riskId: { [Op.in]: riskIds } },
-        include: [{ association: 'asset' }],
-      }),
-      RiskActionLink.findAll({
-        where: { riskId: { [Op.in]: riskIds } },
-        include: [{ association: 'action' }],
-      }),
-    ]) : [[], [], []];
-    const actionIds = [...new Set((links as RiskActionLink[]).map((link) => link.actionId))];
-    const actions = actionIds.length
-      ? await RemediationAction.findAll({ where: { id: { [Op.in]: actionIds } } })
-      : [];
+    const riskFilter = { riskId: { [Op.in]: riskIds } };
+    const sources = can('evaluations') ? await RiskSource.findAll({
+      where: riskFilter,
+      include: [{ association: 'controlEvaluation', required: true, where: await access.evaluationScope(user) }],
+    }) : [];
+    const impacts = can('assets') ? await RiskAffectedAsset.findAll({
+      where: riskFilter,
+      include: [{ association: 'asset', required: true, where: await access.assetScope(user) }],
+    }) : [];
+    const related = can('remediation_actions') ? await RiskActionLink.findAll({ where: riskFilter }) : [];
+    const actions = can('remediation_actions') ? await RemediationAction.findAll({
+      where: { [Op.and]: [await access.remediationScope(user), management ? {} : { id: related.map(link => link.actionId) }] },
+      order: [['dueDate', 'ASC'], ['id', 'ASC']],
+    }) : [];
+    const actionIds = actions.map(action => action.id);
     const actionById = new Map(actions.map((action) => [action.id, action]));
+    const links = related.filter(link => actionById.has(link.actionId));
     const [departments, members] = await Promise.all([
-      Department.findAll({ where: { id: { [Op.in]: [...new Set(risks.map((risk) => risk.ownerDepartmentId))] } } }),
-      TenantMember.findAll({ where: { userId: { [Op.in]: [...new Set(risks.flatMap((risk) => [risk.ownerUserId, risk.reviewerUserId, risk.createdBy]).filter(Boolean))] as string[] } } }),
+      Department.findAll({ where: { id: { [Op.in]: [...new Set([...risks, ...actions].map(item => item.ownerDepartmentId))] } } }),
+      TenantMember.findAll({ where: { userId: { [Op.in]: [...new Set(risks.flatMap(risk => [risk.ownerUserId, risk.reviewerUserId, risk.createdBy, risk.acceptedBy]).concat(actions.map(a => a.ownerUserId)).filter(Boolean))] as string[] } } }),
     ]);
     const departmentNames = new Map(departments.map((item) => [item.id, item.name]));
     const memberNames = new Map(members.map((item) => [item.userId, item.displayName]));
@@ -132,6 +125,7 @@ class ExportService {
     const evidence = await EvidenceFile.findAll({
       where: {
         status: 'active',
+        scanStatus: "clean",
         [Op.or]: [
           { questionItemId: { [Op.in]: (sources as RiskSource[]).map((source) => source.controlEvaluationId) } },
           { remediationActionId: { [Op.in]: actionIds } },
@@ -142,6 +136,7 @@ class ExportService {
     const workbook = new ExcelJS.Workbook();
     workbook.creator = metadata.exportedBy;
     workbook.created = new Date();
+    await addRiskReports(workbook, user, risks, actions, taskNames, memberNames, management);
     const metadataSheet = workbook.addWorksheet('报告信息');
     metadataSheet.addRows([
       ['租户', metadata.tenantName],
@@ -208,7 +203,7 @@ class ExportService {
       { header: '说明', key: 'rationale', width: 34 },
     ];
     (sources as any[]).forEach((source) => sourceSheet.addRow({
-      riskCode: risks.find((risk) => risk.id === source.riskId)?.code,
+      riskCode: codes.get(source.riskId),
       sourceType: 'compliance_assessment',
       evaluationId: source.controlEvaluationId,
       sequenceNumber: source.controlEvaluation?.sequenceNumber,
@@ -233,7 +228,7 @@ class ExportService {
       { header: '影响说明', key: 'description', width: 42 },
     ];
     (impacts as any[]).forEach((impact) => assetSheet.addRow({
-      riskCode: risks.find((risk) => risk.id === impact.riskId)?.code,
+      riskCode: codes.get(impact.riskId),
       assetCode: impact.asset?.code,
       assetName: impact.asset?.name,
       impactLevel: impact.impactLevel,
@@ -254,8 +249,8 @@ class ExportService {
       code: action.code,
       title: action.title,
       description: action.description,
-      owner: action.ownerUserId,
-      department: action.ownerDepartmentId,
+      owner: memberNames.get(action.ownerUserId) || action.ownerUserId,
+      department: departmentNames.get(action.ownerDepartmentId) || action.ownerDepartmentId,
       dueDate: action.dueDate,
       status: action.status,
     }));
@@ -271,7 +266,7 @@ class ExportService {
       { header: '复核时间', key: 'verifiedAt', width: 24 },
     ];
     (links as RiskActionLink[]).forEach((link) => verificationSheet.addRow({
-      riskCode: risks.find((risk) => risk.id === link.riskId)?.code,
+      riskCode: codes.get(link.riskId),
       actionCode: actionById.get(link.actionId)?.code,
       required: link.isRequired ? '是' : '否',
       status: link.verificationStatus,

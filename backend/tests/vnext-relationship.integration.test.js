@@ -1,3 +1,10 @@
+async function riskWorkbook(query, user) {
+  const buffer = await require('../src/services/export.service').default.exportRisks(query, user,
+    { tenantName: '测试', exportedBy: 'integration' });
+  const book = new (require('exceljs').Workbook)();
+  await book.xlsx.load(buffer);
+  return book;
+}
 const runIntegration = process.env.RUN_PG_INTEGRATION === 'true';
 const describeIntegration = runIntegration ? describe : describe.skip;
 
@@ -425,6 +432,9 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
       const first = await riskService.create(firstInput, requestUser, `risk-first-${task.id}`);
       const firstReplay = await riskService.create(firstInput, requestUser, `risk-first-${task.id}`);
       expect(firstReplay.id).toBe(first.id);
+      const exported = await riskWorkbook({taskId:firstInput.taskId, page:2, pageSize:1}, requestUser);
+      expect(exported.getWorksheet('跨模块来源').getColumn(4).values).toContain(firstInput.taskId);
+      expect(exported.getWorksheet('跨模块来源').getColumn(2).values).toContain('评估不符合项');
       const second = await riskService.create({
         taskId: sourceRows[0].taskId,
         title: '数据库权限风险',
@@ -634,7 +644,7 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
       await riskService.close(created.id, '独立风险闭环完成', requestAuditor, closable.lockVersion);
       expect((await RiskRecord.findByPk(created.id)).status).toBe('closed');
 
-      const buffer = await exportService.exportRisks({ discoverySource: 'daily_operations' }, { id: created.id }, { tenantName: '关系图集成租户', exportedBy: 'integration' });
+      const buffer = await exportService.exportRisks({ discoverySource: 'daily_operations' }, requestUser, { tenantName: '关系图集成租户', exportedBy: 'integration' });
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(buffer);
       const sourceSheet = workbook.getWorksheet('来源');
@@ -991,6 +1001,12 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
         const input={origin,title:'测试风险',description:'验证来源',discoverySource:source==='problem'?'internal_audit':'other',discoverySourceDetail:'跨模块识别',reviewerUserId:auditorUser.id,riskLevel:'high',ownerDepartmentId,ownerUserId,assets:[{assetId:assets[0].id}]};
         const key='origin-'+sourceId;
         const risk=await risks.create(input,requestUser,key);
+        const report = await riskWorkbook({source, sourceId, metric:'severe'}, requestUser);
+        expect(report.getWorksheet('跨模块来源').getColumn(4).values).toContain(sourceId);
+        expect(report.getWorksheet('风险').rowCount - 1).toBe((await risks.list({source, sourceId, metric:'severe'}, requestUser)).pagination.total);
+        const limited = await riskWorkbook({keyword:risk.code}, {...requestUser, permissions:{risks:['read']}});
+        expect(limited.getWorksheet('跨模块来源').rowCount).toBe(1);
+        expect(limited.getWorksheet('受影响资产').rowCount).toBe(1);
         expect((await risks.create(input,requestUser,key)).id).toBe(risk.id);
         const before=await RiskRecord.count();
         await expect(risks.create(input,requestUser,key+'-stale')).rejects.toMatchObject({statusCode:409});
@@ -1028,6 +1044,18 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
       await expect(act(reviewer,{action:'approved',requestId:second.id})).rejects.toMatchObject({statusCode:409});
       await risk.reload();
       expect(risk.status).toBe('accepted');
+      const restricted = await riskWorkbook({report:'management'}, {
+        ...requestUser, isGlobalAdmin:false, departmentIds:[], primaryDepartmentId:null,
+        permissions:{risks:['read','export']}, permissionScopes:{risks:{read:'all',export:'department'}},
+      });
+      expect(restricted.getWorksheet('管理摘要').getCell('B2').value).toBe(0);
+      expect(restricted.getWorksheet('风险').rowCount).toBe(1);
+      expect(restricted.getWorksheet('整改行动').rowCount).toBe(1);
+      const management = await riskWorkbook({report:'management'},requestUser);
+      expect(management.getWorksheet('风险接受').getColumn(3).values).toContain(apply.reason);
+      expect(management.getWorksheet('风险接受').getColumn(5).values).toContain(apply.reviewDueDate);
+      expect(management.getWorksheet('重点风险').getColumn(1).values).toContain(risk.code);
+      expect(management.getWorksheet('管理摘要').getCell('B2').value).toBe(management.getWorksheet('风险').rowCount-1);
       for(const day of ['03','10','11','12'])await review.remind(risk.id,'2099-01-'+day);
       expect(await sql('SELECT * FROM #.risk_review_notices WHERE risk_id=$1',[risk.id])).toHaveLength(4);
       const renewal=await act(requestUser,{...apply,reviewDueDate:'2099-02-10'});
