@@ -1,3 +1,6 @@
+import { PolicyProvider } from '../modules/assessment/Governance';
+import { riskMenu, riskQueues } from '../modules/risk-management/navigation';
+import { canOpenWorkItems } from '../utils/workItems';
 import { Alert, Button, Badge, Typography, Dropdown, Space, Avatar, Popover, List, Tag, Menu, Layout, Select, message, Spin } from 'antd';
 import {
   DashboardOutlined, FileTextOutlined, UserOutlined,
@@ -7,7 +10,7 @@ import {
   SecurityScanOutlined, SafetyCertificateOutlined, HomeOutlined, ApartmentOutlined,
   AppstoreOutlined, ToolOutlined,
 } from '@ant-design/icons';
-import { useNavigate, useLocation, Outlet } from 'react-router-dom';
+import { useNavigate, useLocation, Outlet, Navigate } from 'react-router-dom';
 import { useAuthStore } from '../store/auth';
 import { useEffect, useState } from 'react';
 import apiClient from '../api/client';
@@ -31,9 +34,8 @@ export default function MainLayout() {
   const selectContext = useAuthStore((s) => s.selectContext);
   const clearContext = useAuthStore((s) => s.clearContext);
   const isPlatformMode = Boolean(user?.isGlobalAdmin && !selectedTenant);
-  useIdleTimeout();
+  useIdleTimeout(isPlatformMode ? null : selectedTenant?.id);
   const [collapsed, setCollapsed] = useState(false);
-  const [activeNav, setActiveNav] = useState<'compliance' | 'product-compliance' | 'account-audit' | 'system'>('compliance');
   const [unreadCount, setUnreadCount] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<any[]>([]);
@@ -102,7 +104,7 @@ export default function MainLayout() {
   };
 
   useEffect(() => {
-    if (isPlatformMode) {
+    if (isPlatformMode || !can('notifications','read')) {
       setUnreadCount(0);
       return undefined;
     }
@@ -111,55 +113,29 @@ export default function MainLayout() {
     return () => clearInterval(timer);
   }, [isPlatformMode, selectedTenant?.id]);
 
-  useEffect(() => {
-    if (location.pathname.startsWith('/product-compliance')) {
-      setActiveNav('product-compliance');
-    } else if (location.pathname.startsWith('/account-audit')) {
-      setActiveNav('account-audit');
-    } else if (
-      location.pathname.startsWith('/users') ||
-      location.pathname.startsWith('/roles') ||
-      location.pathname.startsWith('/organization') ||
-      location.pathname.startsWith('/audit-logs') ||
-      location.pathname.startsWith('/tenants') ||
-      location.pathname.startsWith('/settings')
-    ) {
-      setActiveNav('system');
-    } else {
-      setActiveNav('compliance');
-    }
-  }, [location.pathname]);
-
   const handleLogout = () => { logout(); navigate('/login'); };
 
-  const complianceMenuItems = [
-    ...(can('dashboard', 'read') ? [
-      { key: '/dashboard', icon: <DashboardOutlined />, label: '工作台' },
-    ] : []),
-    ...(can('templates', 'read') ? [
-      { key: '/templates', icon: <FileTextOutlined />, label: '合规标准' },
-    ] : []),
-    ...(can('assets', 'read') ? [
-      { key: '/assets', icon: <AppstoreOutlined />, label: '资产台账' },
-    ] : []),
-    ...(can('qualifications', 'read') ? [
-      { key: '/qualifications', icon: <SafetyCertificateOutlined />, label: '资质台账' },
-    ] : []),
-    ...(can('tasks', 'read') ? [
-      { key: '/assessments', icon: <AuditOutlined />, label: '评估项目' },
-    ] : []),
-    ...((can('evaluations', 'read') || can('remediation_actions', 'read')) ? [
-      { key: '/work-items', icon: <FormOutlined />, label: '我的待办' },
-    ] : []),
-    ...(can('findings', 'read') ? [
-      { key: '/findings', icon: <FileSearchOutlined />, label: '不符合项' },
-    ] : []),
-    ...((can('risks', 'read') || can('remediation_actions', 'read')) ? [
-      { key: '/governance', icon: <ToolOutlined />, label: '风险与整改' },
-    ] : []),
-    ...(can('assessment_plans', 'read') ? [
-      { key: '/assessment-plans', icon: <ScheduleOutlined />, label: '周期评估' },
-    ] : []),
+  const workspace = [
+
+    ...(can('dashboard','read') ? [{key:'/dashboard',label:'综合概览',icon:<DashboardOutlined/>}] : []),
+    ...(canOpenWorkItems(can) || can('product_dossiers','review') || can('tasks','approve_report') || can('tasks','approve_publish') || can('assessment_plans','approve') ? [{key:'/work-items',label:'我的待办',icon:<FormOutlined/>}] : []),
+    ...(can('tasks','approve_report') || can('tasks','approve_publish') || can('assessment_plans','approve') ? [{key:'/workspace/approvals',label:'待我审批',icon:<AuditOutlined/>}] : []),
+    ...(can('tasks','publish') || can('tasks','update') || can('assessment_plans','update') ? [{key:'/workspace/applications',label:'我的申请',icon:<FileTextOutlined/>}] : []),
+    ...(can('notifications','read') ? [{key:'/workspace/notifications',label:'消息通知',icon:<BellOutlined/>}] : []),
+  ];
+  const assessment = [
+    ...(can('tasks','read') ? [{key:'/assessments/overview',label:'评估概览',icon:<DashboardOutlined/>}] : []),
+    ...(can('assessment_plans','read') ? [{key:'/assessment-plans',label:'评估计划',icon:<ScheduleOutlined/>}] : []),
+    ...(can('tasks','read') ? [{key:'/assessments',label:'评估项目',icon:<AuditOutlined/>}] : []),
+    ...(can('evaluations','read') ? [{key:'/assessments/mine',label:'我的评估',icon:<FormOutlined/>}] : []),
+    ...(can('findings','read') ? [{key:'/findings',label:'不符合项',icon:<FileSearchOutlined/>}] : []),
+    ...(can('tasks','read') ? [{key:'/assessments/reports',label:'评估报告',icon:<FileTextOutlined/>}] : []),
+  ];
+  const master = [
+    ...(can('templates','read') ? [{key:'/templates',label:'合规标准',icon:<FileTextOutlined/>}] : []),
+    ...(can('assets','read') ? [{key:'/assets',label:'资产台账',icon:<AppstoreOutlined/>}] : []),
+    ...(can('qualifications','read') ? [{key:'/qualifications',label:'资质台账',icon:<SafetyCertificateOutlined/>}] : []),
+    ...(can('tasks','read') || can('remediation_actions','read') ? [{key:'/evidence',label:'证据中心',icon:<FileSearchOutlined/>}] : []),
   ];
 
   const accountAuditMenuItems: any[] = [
@@ -205,6 +181,7 @@ export default function MainLayout() {
     ...(can('organization', 'read') ? [
       { key: '/organization', icon: <ApartmentOutlined />, label: '组织管理' },
     ] : []),
+    ...(can('settings','update') ? [{key:'/settings/approvals',label:'审批配置',icon:<AuditOutlined/>}] : []),
     ...(can('audit_logs', 'read') ? [
       { key: '/audit-logs', icon: <FileSearchOutlined />, label: '操作日志' },
     ] : []),
@@ -218,15 +195,28 @@ export default function MainLayout() {
     ] : []),
   ];
 
-  const firstSystemPath = systemMenuItems.find((item) => item?.key)?.key || '/settings';
-  const firstProductCompliancePath = productComplianceMenuItems.find((item) => item?.key)?.key || '/product-compliance/products';
-
-  const sideMenuItems = isPlatformMode
-    ? platformMenuItems
-    : activeNav === 'compliance' ? complianceMenuItems
-      : activeNav === 'product-compliance' ? productComplianceMenuItems
-      : activeNav === 'account-audit' ? accountAuditMenuItems
-        : systemMenuItems;
+  const riskItems = riskMenu(can);
+  const notificationTarget = (type: string) => {
+    if(type.startsWith('approval_')) return type==='approval_pending'?'/workspace/approvals':'/workspace/applications';
+    const queue = ({ risk_pending_confirmation: 'riskConfirm', remediation_submitted: 'verify',
+      remediation_assigned: 'remediate', remediation_rejected: 'remediate' } as Record<string, string>)[type];
+    if (type.startsWith('remediation_') && queue && riskQueues(can).includes(queue)) return '/work-items?tab=' + queue;
+    if (queue && riskQueues(can).includes(queue)) return '/risk-management/work-items?tab=' + queue;
+    if (type.startsWith('risk_') && can('risks', 'read')) return '/risk-management/risks';
+    if (type.startsWith('remediation_') && can('remediation_actions', 'read')) return '/risk-management/actions';
+    return undefined;
+  };
+  const modules = [
+    {label:'工作台',items:workspace,match:/^\/(dashboard|work-items|my-tasks|workspace)(\/|$)/},
+    {label:'合规评估',items:assessment,match:/^\/(assessments|tasks|findings|assessment-plans)(\/|$)/},
+    {label:'产品合规',items:productComplianceMenuItems,match:/^\/product-compliance/},
+    {label:'账户审计',items:accountAuditMenuItems,match:/^\/account-audit/},
+    {label:'风险管理',items:riskItems,match:/^\/(risk-management|risks|remediation-actions|governance)(\/|$)/},
+    {label:'基础管理',items:master,match:/^\/(templates|assets|qualifications|evidence)(\/|$)/},
+    {label:'系统设置',items:systemMenuItems,match:/^\/(users|roles|settings|organization|audit-logs|tenants)(\/|$)/},
+  ].filter(m=>m.items.some(i=>i.key));
+  const active = modules.find(m=>m.match.test(location.pathname));
+  const sideMenuItems = isPlatformMode ? platformMenuItems : active?.items ?? [];
 
   const userMenuItems = [
     { key: 'profile', icon: <UserOutlined />, label: '个人信息' },
@@ -251,10 +241,14 @@ export default function MainLayout() {
   });
 
   const activeSideKey = (() => {
+    if ([...workspace,...assessment,...master,...systemMenuItems].some(item=>item.key===location.pathname)) return location.pathname;
     if (location.pathname.startsWith('/tasks/review') || location.pathname.startsWith('/tasks/configure')) return '/assessments';
     if (location.pathname.startsWith('/assessments')) return '/assessments';
     if (location.pathname.startsWith('/assets')) return '/assets';
-    if (location.pathname.startsWith('/remediation-actions') || location.pathname.startsWith('/governance') || location.pathname.startsWith('/risks')) return '/governance';
+    if (location.pathname.startsWith('/risk-management/')) return location.pathname.replace(/\/$/, '');
+    if (location.pathname.startsWith('/remediation-actions')) return '/risk-management/actions';
+    if (location.pathname === '/risks/new') return '/risk-management/risks/new';
+    if (location.pathname.startsWith('/risks/')) return '/risk-management/risks';
     if (location.pathname.startsWith('/assessment-plans')) return '/assessment-plans';
     if (location.pathname.startsWith('/my-tasks') || location.pathname.startsWith('/work-items')) return '/work-items';
     if (location.pathname.startsWith('/findings')) return '/findings';
@@ -281,10 +275,13 @@ export default function MainLayout() {
 
   const useFullWidthContent = /^\/assessments\/[^/]+\/workbench\/?$/.test(location.pathname);
 
+  if (!isPlatformMode && location.pathname==='/dashboard' && !can('dashboard','read')) {
+    return <Navigate replace to={modules[0]?.items.find(i=>i.key)?.key ?? '/settings'} />;
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', background: '#F5F5F7' }}>
       {/* Top Header */}
-      <div style={{
+      <div className="app-header" style={{
         position: 'sticky', top: 0, zIndex: 100,
         display: 'flex', height: 52,
         background: 'rgba(255,255,255,0.72)',
@@ -314,19 +311,8 @@ export default function MainLayout() {
             {isPlatformMode ? (
               <button style={navTabStyle(true)} onClick={() => navigate('/tenants')}>平台管理</button>
             ) : (
-              <>
-                <button style={navTabStyle(activeNav === 'compliance')}
-                  onClick={() => { setActiveNav('compliance'); navigate('/dashboard'); }}>合规评估</button>
-                {(can('products', 'read') || can('product_dossiers', 'review') || can('product_compliance_config', 'read')) && (
-                  <button style={navTabStyle(activeNav === 'product-compliance')}
-                    onClick={() => { setActiveNav('product-compliance'); navigate(firstProductCompliancePath); }}>产品合规</button>
-                )}
-                {(can('account_dashboard', 'read') || can('data_sources', 'read') || can('rules', 'read') || can('account_tasks', 'read') || can('problems', 'read')) && <button style={navTabStyle(activeNav === 'account-audit')}
-                  onClick={() => { setActiveNav('account-audit'); navigate('/account-audit'); }}>账户审计</button>
-                }
-                <button style={navTabStyle(activeNav === 'system')}
-                  onClick={() => { setActiveNav('system'); navigate(firstSystemPath); }}>系统设置</button>
-              </>
+              modules.map(m=><button key={m.label} style={navTabStyle(m===active)}
+                onClick={()=>navigate(m.items.find(i=>i.key)!.key)}>{m.label}</button>)
             )}
           </nav>
           <Space size={16} className="app-topbar-actions">
@@ -337,7 +323,7 @@ export default function MainLayout() {
                 value={selectedTenant?.id || (user?.isGlobalAdmin ? '__control__' : undefined)}
                 options={tenantOptions}
                 onChange={handleTenantChange}
-                style={{ width: 160 }}
+                style={{ width: 'min(160px, calc(100vw - 204px))' }}
                 showSearch
                 optionFilterProp="label"
               />
@@ -394,6 +380,10 @@ export default function MainLayout() {
                           <Text style={{ fontSize: 12, color: '#636366' }}>{item.content}</Text>
                           <div style={{ fontSize: 11, color: '#636366', marginTop: 2 }}>
                             {new Date(item.createdAt).toLocaleString('zh-CN')}
+                            {notificationTarget(item.notificationType) && <Button type="link" size="small" onClick={() => {
+                              setNotifOpen(false);
+                              navigate(notificationTarget(item.notificationType)!);
+                            }}>查看相关事项</Button>}
                           </div>
                         </div>
                       </List.Item>
@@ -447,7 +437,7 @@ export default function MainLayout() {
             minHeight: 'calc(100vh - 52px)',
           }}
         >
-          <Outlet />
+          {isPlatformMode ? <Outlet/> : <PolicyProvider key={selectedTenant?.id}><Outlet/></PolicyProvider>}
         </Content>
       </div>
 

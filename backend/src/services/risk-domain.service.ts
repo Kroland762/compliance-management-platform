@@ -1,3 +1,5 @@
+import { latestAssessments } from './risk-scoring.service';
+import { dashboardFilters } from './risk-dashboard.service';
 import { Op, QueryTypes } from 'sequelize';
 import sequelize from '../config/database';
 import { getTenantStore } from '../middlewares/tenant';
@@ -260,7 +262,7 @@ class RiskDomainService {
   async list(query: Record<string, unknown>, user: RequestUser) {
     const { page, pageSize } = parsePagination(query as any);
     const accessWhere = await objectAccessService.riskScope(user);
-    const where: any = { [Op.and]: [accessWhere] };
+    const where: any = { [Op.and]: [accessWhere, ...dashboardFilters(query)] };
     if (query.status) where.status = query.status;
     if (query.riskLevel) where.riskLevel = query.riskLevel;
     if (query.treatmentStrategy) where.treatmentStrategy = query.treatmentStrategy;
@@ -285,7 +287,7 @@ class RiskDomainService {
     ] });
     const { rows, count } = await RiskRecord.findAndCountAll({
       where,
-      order: [['identifiedAt', 'DESC']],
+      order: [['identifiedAt', 'DESC'], ['id', 'ASC']],
       limit: pageSize,
       offset: (page - 1) * pageSize,
     });
@@ -297,10 +299,12 @@ class RiskDomainService {
       RiskFindingLink.findAll({ where: { riskId: { [Op.in]: ids } }, include: [{ association: 'finding' }] }),
     ]) : [[], [], [], []];
     const attach = <T extends { riskId: string }>(riskId: string, values: T[]) => values.filter((value) => value.riskId === riskId);
+    const assessments = await latestAssessments(ids);
     const actorMaps = await this.actorMap(rows);
     return {
       items: rows.map((row) => ({
         ...this.attachActors(row, actorMaps),
+        latestAssessment: assessments.get(row.id) ?? null,
         sources: attach(row.id, sources as RiskSource[]),
         affectedAssets: attach(row.id, affectedAssets as RiskAffectedAsset[]),
         actionLinks: attach(row.id, actionLinks as RiskActionLink[]),
@@ -323,7 +327,9 @@ class RiskDomainService {
     ]);
     const actors = await this.actorMap([risk]);
     const task = risk.taskId ? await AuditTask.findByPk(risk.taskId, { attributes: ['id', 'name', 'assessmentTarget'] }) : null;
-    return { ...this.attachActors(risk, actors), task, sources, affectedAssets, actionLinks, findingLinks };
+    const canAssess = !!user.permissions?.risks?.includes('update') &&
+      !!(await RiskRecord.findOne({ attributes: ['id'], where: { [Op.and]: [{ id }, await objectAccessService.riskScope(user, 'update')] } }));
+    return { ...this.attachActors(risk, actors), task, sources, affectedAssets, actionLinks, findingLinks, canAssess };
   }
 
   async create(input: CreateRiskInput, user: RequestUser, rawIdempotencyKey?: string) {

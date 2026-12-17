@@ -22,6 +22,7 @@ import {
 import { AppError } from '../utils/http';
 import objectAccessService from './object-access.service';
 import riskReviewerEligibility from './risk-reviewer-eligibility.service';
+import dossierReviewerEligibility from './dossier-reviewer-eligibility.service';
 
 type RequestUser = NonNullable<Express.Request['user']>;
 
@@ -44,6 +45,7 @@ const PURPOSES: Record<string, PurposeRule> = {
   'risk-owner': { kinds: ['departments', 'personnel'], checks: [['risks', 'create'], ['risks', 'update']] },
   'risk-filter': { kinds: ['departments'], checks: [['risks', 'read']] },
   'risk-reviewer': { kinds: ['personnel'], checks: [['risks', 'create'], ['risks', 'assign']] },
+  'product-dossier-reviewer': { kinds: ['personnel'], checks: [['product_dossiers', 'update']] },
   'risk-assets': { kinds: ['assets'], checks: [['risks', 'create'], ['risks', 'update']] },
   'remediation-owner': { kinds: ['departments', 'personnel'], checks: [['remediation_actions', 'create'], ['remediation_actions', 'update']] },
   'qualification-owner': { kinds: ['departments', 'personnel'], checks: [['qualifications', 'create'], ['qualifications', 'update']] },
@@ -144,6 +146,11 @@ class LookupService {
   }
 
   private async validateContext(input: ReturnType<typeof parseQuery>, user: RequestUser): Promise<void> {
+    if (input.purpose === 'product-dossier-reviewer') {
+      if (!input.contextId) throw new AppError(400, 'VALIDATION_ERROR', '指定档案审核人需要 contextId');
+      await objectAccessService.dossierOrNotFound(input.contextId, user, 'update');
+      return;
+    }
     if (!input.contextId) return;
     if (input.purpose === 'asset-owner') { await objectAccessService.assetOrNotFound(input.contextId, user, 'update'); return; }
     if (input.purpose === 'risk-reviewer' || input.purpose === 'risk-assets') {
@@ -180,8 +187,7 @@ class LookupService {
       return;
     }
     if (input.purpose === 'account-task-source' || input.purpose === 'account-task-rules') {
-      const AccountAuditTask = (await import('../models/account/AuditTask')).default;
-      if (!await AccountAuditTask.findByPk(input.contextId)) throw new AppError(404, 'NOT_FOUND', '上下文记录不存在或超出数据权限');
+      await objectAccessService.accountTaskOrNotFound(input.contextId, user, 'update');
     }
   }
 
@@ -299,6 +305,12 @@ class LookupService {
       // 审核人是风险的独立控制角色，创建人的风险数据范围不应把候选池缩成自己。
       allowedMemberIds = await riskReviewerEligibility.eligibleMemberIds();
     }
+    let excludedUserIds: string[] = [];
+    if (input.purpose === 'product-dossier-reviewer') {
+      const dossier = await objectAccessService.dossierOrNotFound(input.contextId, user, 'update');
+      allowedMemberIds = await dossierReviewerEligibility.eligibleMemberIds(undefined, dossier.productVersionId);
+      excludedUserIds = await dossierReviewerEligibility.excludedUserIds(dossier.productVersionId, user.userId);
+    }
     const matchingUsers = input.q
       ? await User.findAll({ where: { username: { [Op.iLike]: input.pattern } }, attributes: ['id'] })
       : [];
@@ -306,6 +318,7 @@ class LookupService {
     const where: any = {
       ...base,
       status: TenantMemberStatus.ACTIVE,
+      ...(excludedUserIds.length ? { userId: { [Op.notIn]: excludedUserIds } } : {}),
       ...(assignedAuditorUserIds !== null ? { userId: { [Op.in]: assignedAuditorUserIds } } : {}),
       ...(input.q ? { [Op.or]: [
         { displayName: { [Op.iLike]: input.pattern } },
@@ -329,7 +342,7 @@ class LookupService {
         { userId: { [Op.in]: historical.userIds } },
       ] };
     const selected = input.selectedIds.length
-      ? await TenantMember.findAll({ where: { [Op.and]: [selectedScope, selectedIdentity], ...(assignedAuditorUserIds !== null ? { userId: { [Op.in]: assignedAuditorUserIds } } : {}) }, attributes: ['id', 'userId', 'displayName', 'status'] })
+      ? await TenantMember.findAll({ where: { [Op.and]: [selectedScope, selectedIdentity], ...(excludedUserIds.length ? { userId: { [Op.notIn]: excludedUserIds } } : {}), ...(assignedAuditorUserIds !== null ? { userId: { [Op.in]: assignedAuditorUserIds } } : {}) }, attributes: ['id', 'userId', 'displayName', 'status'] })
       : [];
     const all = [...rows, ...selected];
     const users = all.length ? await User.findAll({ where: { id: { [Op.in]: all.map((row) => row.userId) } }, attributes: ['id', 'username'] }) : [];
@@ -379,7 +392,8 @@ class LookupService {
     if (input.kind === 'product-types') { model = ProductType; base = { status: 'active' }; disabled = (row) => row.status !== 'active'; }
     if (input.kind === 'account-data-sources') {
       model = (await import('../models/account/DataSource')).default;
-      base = { status: 'ACTIVE' };
+      selectedBase = await objectAccessService.accountDataSourceScope(user, 'read');
+      base = { status: 'ACTIVE', ...selectedBase };
       meta = (row) => ({ sourceType: row.sourceType, status: row.status });
       disabled = (row) => row.status !== 'ACTIVE';
     }
@@ -397,8 +411,7 @@ class LookupService {
       selectedIds = selectedIds.filter((id) => linkedIds.has(id));
     }
     if (input.contextId && (input.kind === 'account-data-sources' || input.kind === 'account-rules')) {
-      const AccountAuditTask = (await import('../models/account/AuditTask')).default;
-      const task = await AccountAuditTask.findByPk(input.contextId, { attributes: ['sourceId', 'selectedRules'] });
+      const task = await objectAccessService.accountTaskOrNotFound(input.contextId, user, 'update');
       const linkedIds = new Set(input.kind === 'account-data-sources' ? [task?.sourceId].filter(Boolean) : task?.selectedRules || []);
       selectedIds = selectedIds.filter((id) => linkedIds.has(id));
     }

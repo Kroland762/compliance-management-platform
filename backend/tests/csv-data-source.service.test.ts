@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import sequelize from '../src/config/database';
-import { AccountData, AuditRule, DataSource, DataSourceType } from '../src/models/account';
+import { AccountData, AuditRule, DataSource, DataSourceType, DataTier } from '../src/models/account';
 import auditLogService from '../src/services/audit-log.service';
 import csvDataSourceService from '../src/services/account/csvDataSource.service';
 import ruleEngineService from '../src/services/account/ruleEngine.service';
@@ -213,7 +213,29 @@ describe('CSV account data source mapping reuse', () => {
     await ruleEngineService.evaluateBatch(['shared-user'], ['rule-1'], 'source-1');
 
     expect(accountLookup).toHaveBeenCalledWith(expect.objectContaining({
-      where: { accountId: expect.anything(), sourceId: 'source-1' },
+      where: { accountId: expect.anything(), sourceId: 'source-1', dataTier: DataTier.HOT },
     }));
+  });
+
+  test('evaluates only the current HOT snapshot when the same account also has history', async () => {
+    const snapshots = [
+      { id: 'hot-1', accountId: 'shared-user', sourceId: 'source-1', dataTier: DataTier.HOT, mfaEnabled: true },
+      { id: 'warm-1', accountId: 'shared-user', sourceId: 'source-1', dataTier: DataTier.WARM, mfaEnabled: false },
+    ];
+    const accountLookup = vi.spyOn(AccountData, 'findAll').mockImplementation(async (options: any) => {
+      expect(options.where).toMatchObject({ sourceId: 'source-1', dataTier: DataTier.HOT });
+      return snapshots.filter(snapshot => snapshot.sourceId === options.where.sourceId &&
+        snapshot.dataTier === options.where.dataTier).map(snapshot => ({ toJSON: () => snapshot })) as any;
+    });
+    vi.spyOn(AuditRule, 'findAll').mockResolvedValue([{
+      id: 'rule-1', name: '未启用 MFA', severity: 'HIGH',
+      conditionLogic: { field: 'mfaEnabled', operator: 'eq', value: false },
+    }] as any);
+
+    const result = await ruleEngineService.evaluateBatch(['shared-user'], ['rule-1'], 'source-1');
+
+    expect(accountLookup).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject([{ accountDataId: 'hot-1', matched: false }]);
+    expect(result).toHaveLength(1);
   });
 });

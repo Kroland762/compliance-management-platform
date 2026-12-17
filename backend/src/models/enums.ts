@@ -148,6 +148,8 @@ export enum AssessmentPlanExecutionStatus {
 }
 
 export enum NotificationType {
+  APPROVAL_PENDING = 'approval_pending',
+  APPROVAL_RESULT = 'approval_result',
   TASK_ASSIGNED = 'task_assigned',
   TASK_RETURNED = 'task_returned',
   TASK_SUBMITTED = 'task_submitted',

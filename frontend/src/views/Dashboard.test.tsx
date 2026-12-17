@@ -49,7 +49,7 @@ describe('Dashboard', () => {
     render(<MemoryRouter><Dashboard /></MemoryRouter>);
 
     expect(await screen.findByText('暂无评估项目数据')).toBeInTheDocument();
-    expect(screen.getByText('暂无风险分布数据')).toBeInTheDocument();
-    expect(screen.getByText('本月暂无风险变化')).toBeInTheDocument();
+    expect(screen.queryByText('风险级别分布')).not.toBeInTheDocument();
+    expect(screen.queryByText('近六个月新增与关闭趋势')).not.toBeInTheDocument();
   });
 });

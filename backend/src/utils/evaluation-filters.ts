@@ -6,6 +6,17 @@ import {
 
 export type PresenceFilter = 'present' | 'absent';
 export type AnswerFilter = 'answered' | 'unanswered';
+export type PendingCategory = 'to_fill' | 'returned' | 'to_submit';
+
+export function parseEvaluationWorklist(query: Record<string, unknown>): {
+  worklist?: 'mine' | 'all'; pendingCategory?: PendingCategory; worklistDomain?: string;
+} {
+  if (query.worklist !== undefined && query.worklist !== 'mine' && query.worklist !== 'all') fail('待处理范围无效');
+  if (query.pendingCategory !== undefined && !['to_fill', 'returned', 'to_submit'].includes(query.pendingCategory as string)) fail('待处理分类无效');
+  if (query.worklistDomain !== undefined && (typeof query.worklistDomain !== 'string' || query.worklistDomain.length > MAX_TEXT)) fail('待处理评估域无效');
+  if (query.worklist === undefined && (query.pendingCategory !== undefined || query.worklistDomain !== undefined)) fail('请指定待处理范围');
+  return { worklist: query.worklist as 'mine' | 'all' | undefined, pendingCategory: query.pendingCategory as PendingCategory | undefined, worklistDomain: query.worklistDomain as string | undefined };
+}
 
 export type DynamicEvaluationFilter =
   | { operator: 'in'; values: string[]; includeEmpty?: boolean }

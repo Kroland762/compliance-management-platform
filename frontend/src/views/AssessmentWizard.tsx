@@ -1,3 +1,5 @@
+import { connect,originInfo } from '../modules/workspace/Links';
+import { Apply,useGoverned } from '../modules/assessment/Governance';
 import { useEffect, useState } from 'react';
 import { Alert, Breadcrumb, Button, Card, DatePicker, Form, Input, message, Space, Steps, Typography } from 'antd';
 import { useNavigate } from 'react-router-dom';
@@ -6,6 +8,7 @@ import { getApiErrorMessage } from '../utils/error';
 import { AuditorSelect, DepartmentSelect, LookupSelect, PersonnelSelect } from '../components/lookups';
 
 export default function AssessmentWizard() {
+  const governed=useGoverned();
   const navigate = useNavigate();
   const [current, setCurrent] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -46,6 +49,7 @@ export default function AssessmentWizard() {
       });
       draftId = response.data.id;
       setTaskId(draftId);
+      await connect(originInfo(),'task',response.data.id);
     }
     setAuditorsSaved(false);
     await apiClient.put(`/tasks/${draftId}/auditors`, { auditorUserIds: values.auditorUserIds });
@@ -126,12 +130,12 @@ export default function AssessmentWizard() {
         />
       )}
       <Steps current={current} items={['标准版本', '基本信息', '资产范围', '发布预览'].map((title) => ({ title }))} style={{ marginBottom: 32 }} />
-      <Form form={form} layout="vertical" style={{ minHeight: 260 }}>{stepContent}</Form>
+      <Form initialValues={{name:originInfo()?.title}} form={form} layout="vertical" style={{ minHeight: 260 }}>{stepContent}</Form>
       <Space style={{ width: '100%', justifyContent: 'space-between', marginTop: 24 }}>
         <Button onClick={exit}>{taskId ? '保存草稿并退出' : '取消创建'}</Button>
         <Space>
           {current > 0 && <Button onClick={() => setCurrent((value) => value - 1)}>上一步</Button>}
-          {current < 3 ? <Button type="primary" loading={loading} onClick={next}>下一步</Button> : <Button type="primary" loading={loading} onClick={publish}>发布评估</Button>}
+          {current < 3 ? <Button type="primary" loading={loading} onClick={next}>下一步</Button> : governed && taskId ? <Apply kind="publish" id={taskId} done={()=>navigate("/assessments/"+taskId)}/> : <Button type="primary" loading={loading} onClick={publish}>发布评估</Button>}
         </Space>
       </Space>
     </Card>

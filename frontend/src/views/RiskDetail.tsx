@@ -1,3 +1,5 @@
+import { Links } from '../modules/workspace/Links';
+import { AssessmentPanel } from '../modules/risk-management/Scoring';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Card, DatePicker, Descriptions, Form, Input, List, message, Modal, Space, Tag, Typography } from 'antd';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -78,6 +80,8 @@ export default function RiskDetail() {
           <Descriptions.Item label="期限">{risk.dueDate || '—'}</Descriptions.Item>
         </Descriptions>
       </Card>
+      <Links type="risk" id={risk.id}/>
+      {!pending && can('risks', 'read') && <AssessmentPanel key={risk.id + ':' + risk.lockVersion} risk={risk} reload={load} />}
       {risk.creationMode === 'manual' ? <Card title="独立风险来源" style={{ marginBottom: 18 }}>
         <Descriptions column={2}>
           <Descriptions.Item label="发现来源">{RISK_DISCOVERY_SOURCE[risk.discoverySource] || risk.discoverySource}</Descriptions.Item>

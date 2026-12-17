@@ -551,16 +551,51 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
       created = await riskService.assignReviewer(created.id, auditorUser.id, requestUser, created.lockVersion);
       expect((await riskService.list({ taskId: task.id }, requestUser)).items.map((item) => item.id)).not.toContain(created.id);
       expect((await workItemService.list(requestAuditor)).riskConfirm.map((item) => item.id)).toContain(created.id);
+      expect((await workItemService.riskItems(requestAuditor)).riskConfirm).toEqual([]);
+      const confirmer = { ...requestAuditor, permissions: { risks: ['read', 'confirm'] } };
+      expect((await workItemService.riskItems(confirmer)).riskConfirm.map(row => row.id)).toContain(created.id);
       expect(await Notification.count({ where: { userId: auditorUser.id, notificationType: 'risk_pending_confirmation' } })).toBeGreaterThan(0);
 
       const confirmed = await riskService.confirm(created.id, requestAuditor, created.lockVersion);
       expect(confirmed.status).toBe('open');
+      const scoring = require('../src/services/risk-scoring.service');
+      const model = await scoring.currentModel();
+      const inputScore = {
+        modelVersion: model.version, rationale: '权限复核记录',
+        scores: {
+          inherent: { likelihood: 4, impact: 4, score: 0 },
+          residual: { likelihood: 3, impact: 3 },
+          target: { likelihood: 1, impact: 4 },
+        },
+      };
+      expect(await scoring.history(created.id, requestUser)).toEqual([]);
+      expect(() => scoring.calculateScores({}, model.config)).toThrow();
+      expect(() => scoring.validateConfig({ ...model.config, cutoffs: [5, 7, 8] })).toThrow();
+      await scoring.assess(created.id, inputScore, requestUser, confirmed.lockVersion);
+      await expect(scoring.assess(created.id, inputScore, requestUser, confirmed.lockVersion)).rejects.toMatchObject({ statusCode: 409 });
+      const policy = { ...model.config, cutoffs: [5, 9, 16] };
+      const next = await scoring.publishModel(policy, requestUser, model.version);
+      const updated = await riskService.detail(created.id, requestUser);
+      await expect(scoring.assess(created.id, inputScore, requestUser, updated.lockVersion)).rejects.toThrow();
+      await scoring.assess(created.id, { ...inputScore, modelVersion: next.version }, requestUser, updated.lockVersion);
+      const versions = await scoring.history(created.id, requestAuditor);
+      expect(versions).toHaveLength(2);
+      expect(versions[1]).toMatchObject({ version: 1, rationale: inputScore.rationale, scores: {
+        inherent: { score: 16, level: 'critical' }, residual: { level: 'medium' }, target: { level: 'low' },
+      } });
+      expect(versions[0].scores.residual.level).toBe('high');
+      expect((await riskService.list({ keyword: created.code }, requestUser)).items[0]).toMatchObject({
+        riskLevel: 'high', latestAssessment: { version: 2, scores: { residual: { score: 9 } } },
+      });
       const action = await remediationService.create({
         title: '收敛共享账号权限', description: '替换共享账号并回收多余权限',
         ownerUserId: user.id, ownerDepartmentId: department.id,
         dueDate: new Date(Date.now() + 3 * 86400000),
         riskLinks: [{ riskId: created.id, contributionDescription: '消除共享账号造成的越权风险' }],
       }, requestUser);
+      const ownerQueue = await workItemService.riskItems(requestUser);
+      expect(ownerQueue.remediate.map(row => row.id)).toContain(action.id);
+      expect(ownerQueue).not.toHaveProperty('fill');
       const progressed = await remediationService.update(action.id, { progressNote: '账号已替换，权限复核完成' }, requestUser, action.lockVersion);
       await EvidenceFile.create({
         questionItemId: null, remediationActionId: action.id,
@@ -570,7 +605,9 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
         fileSize: 1, mimeType: 'text/plain', uploadedBy: user.id,
       });
       const submitted = await remediationService.submit(action.id, requestUser, progressed.lockVersion, `manual-submit-${suffix}`);
+      expect(await workItemService.counts(requestAuditor)).toEqual((await workItemService.list(requestAuditor)).counts);
       expect((await workItemService.list(requestAuditor)).verify.map((item) => item.id)).toContain(action.id);
+      expect((await workItemService.riskItems(requestAuditor)).verify.map(row => row.id)).toContain(action.id);
       await expect(remediationService.verify(created.id, action.id, { decision: 'approved' }, requestUser, submitted.lockVersion))
         .rejects.toMatchObject({ code: 'SELF_REVIEW_FORBIDDEN' });
       const rejected = await remediationService.verify(created.id, action.id, {
@@ -865,4 +902,156 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
       expect(attention.taskId).toBeNull();
     });
   }, 30_000);
+
+  test('dashboard totals, distributions and month links match scoped registers', async () => {
+    const { riskSummary } = require('../src/services/risk-dashboard.service');
+    const risks = require('../src/services/risk-domain.service').default;
+    const actions = require('../src/services/remediation.service').default;
+    await runWithTenantContext({ schema: tenant.schemaName, tenantId: tenant.id }, async () => {
+      for (const actor of [requestUser, requestAuditor, {
+        ...requestAuditor, isGlobalAdmin: false, permissions: { risks: ['read'] },
+        permissionScopes: { risks: { read: 'department' } }, departmentIds: [],
+      }]) {
+        const data = await riskSummary(actor);
+        const total = async filters => (await risks.list({ ...filters, pageSize: 1 }, actor)).pagination.total;
+        expect(data.counts.total).toBe(await total({ metric: 'active' }));
+        expect(data.counts.severe).toBe(await total({ metric: 'severe' }));
+        expect(data.counts.unresolved).toBe(await total({ metric: 'unresolved' }));
+        expect(data.counts.confirmation).toBe(await total({ status: 'pending_confirmation' }));
+        for (const [groups, key] of [[data.levels, 'riskLevel'], [data.sources, 'discoverySource'], [data.departments, 'ownerDepartmentId']]) {
+          expect(groups.reduce((sum, row) => sum + row.count, 0)).toBe(data.counts.total);
+          for (const row of groups) expect(row.count).toBe(await total({ metric: 'active', [key]: row.key }));
+        }
+        expect(data.trend).toHaveLength(6);
+        for (const row of data.trend) {
+          for (const event of ['created', 'closed']) {
+            expect(row[event]).toBe(await total({ event, month: row.month }));
+          }
+        }
+        if (actor.permissions.remediation_actions) {
+          expect(data.counts.overdue).toBe((await actions.list({ overdue: 'true' }, actor)).pagination.total);
+          expect(data.counts.verification).toBe((await actions.list({ status: 'pending_verification' }, actor)).pagination.total);
+        } else {
+          expect(data.counts).toMatchObject({ total: 0, overdue: null, verification: null });
+        }
+      }
+    });
+  }, 30000);
+
+  test('remediation pagination reaches records after the first hundred without duplicates', async () => {
+    const { RemediationAction } = require('../src/models');
+    const service = require('../src/services/remediation.service').default;
+    await runWithTenantContext({ schema: tenant.schemaName, tenantId: tenant.id }, async () => {
+      await RemediationAction.bulkCreate(Array.from({ length: 101 }, (_, i) => ({
+        code: 'PAGE-' + i, title: 'Pagination test', description: 'Test', ownerUserId: user.id,
+        createdBy: user.id, ownerDepartmentId: department.id, dueDate: '2030-01-01', status: 'not_started',
+      })));
+      const first = await service.list({ page: 1, pageSize: 100 }, requestUser);
+      const second = await service.list({ page: 2, pageSize: 100 }, requestUser);
+      expect(first.items).toHaveLength(100);
+      expect(second.items.length).toBeGreaterThan(0);
+      expect(new Set([...first.items, ...second.items].map(row => row.id)).size).toBe(first.pagination.total);
+    });
+  });
+  test('independent approvals enforce publication, freeze reports and verify archived downloads',async()=>{
+    const express=require('express');
+    const supertest=require('supertest');
+    const {AssessmentAuditor,AuditTask,QuestionItem,Role,TenantMember,MemberRole}=require('../src/models');
+    const scope=require('../src/services/assessment-scope.service').default;
+    const members=require('../src/services/member-context.service').default;
+    const app=express();
+    const context={schema:tenant.schemaName,tenantId:tenant.id};
+    const reviewer={...requestAuditor};
+    app.use(express.json(),(req,res,next)=>{
+      req.user=req.header('reviewer')?reviewer:requestUser;
+      req.tenant=tenant;
+      runWithTenantContext(context,next);
+    });
+    app.use(require('../src/routes/workflow.routes').default);
+    app.use(require('../src/routes/portal.routes').default);
+    app.use(require('../src/routes/links.routes').default);
+    app.use((e,req,res,next)=>res.status(e.statusCode||500).json({message:e.message}));
+    const client=supertest(app);
+    async function submit(path,payload,version=0,review=false,expected=200){
+      const result=await client.post(path).set('If-Match',String(version)).set('Idempotency-Key',require('crypto').randomUUID())
+        .set('reviewer',review?'yes':'').send(payload);
+      if(result.status!==expected)throw Error(path+' '+result.status+' '+result.body.message);
+      return result.body.data;
+    }
+    await runWithTenantContext(context,async()=>{
+      const member=await TenantMember.findOne({where:{userId:auditorUser.id}});
+      const role=await Role.create({tenantId:tenant.id,name:'独立审批',permissions:{
+        tasks:['read','approve_publish','approve_report'],assessment_plans:['read','approve'],export:['create'],evaluations:['read']},
+        permissionScopes:{tasks:{read:'all'},evaluations:{read:'all'}}});
+      await MemberRole.create({memberId:member.id,roleId:role.id});
+      Object.assign(reviewer,await members.resolve(auditorUser.id));
+      await submit('/approvals/activate',{});
+      const project=await require('../src/services/task.service').default.createTask({
+        templateId:template.id,name:'审批测试',assessmentType:'ISO 27001',assessmentTarget:'审批测试',departmentId:department.id,createdBy:user.id,assignedTo:user.id,
+      });
+      const id=project.id;
+      await AssessmentAuditor.create({taskId:id,auditorUserId:auditorUser.id,assignedBy:user.id});
+      await scope.replaceAssets(id,[assets[0].id],requestUser);
+      await expect(scope.publish(id,requestUser)).rejects.toThrow('发布审批');
+      const apply=async(kind)=>{
+        const row=await AuditTask.findByPk(id);
+        return submit('/approvals',{kind,id,reviewer:auditorUser.id},row.lockVersion);
+      };
+      const withdrawn=await apply('publish');
+      await submit('/approvals/'+withdrawn.id+'/withdraw',{},1);
+      const rejected=await apply('publish');
+      await submit('/approvals/'+rejected.id+'/decision',{decision:'rejected'},1,true,400);
+      await submit('/approvals/'+rejected.id+'/decision',{decision:'rejected',reason:'请核对范围'},1,true);
+      const pending=await apply('publish');
+      const path='/approvals/'+pending.id+'/decision';
+      await submit(path,{decision:'approved'},1,false,404);
+      await submit(path,{decision:'approved'},1,true);
+      await submit(path,{decision:'approved'},1,true,409);
+      expect(await QuestionItem.count({where:{taskId:id}})).toBe(2);
+      await QuestionItem.update({workflowStatus:'reviewed',complianceStatus:'compliant'},{where:{taskId:id}});
+      await project.update({status:'pending_closure'});
+      await expect(require('../src/services/task-lifecycle.service').default.closeAssessment(id,user.id)).rejects.toThrow('报告审批');
+      const report=await apply('report');
+      await submit('/approvals/'+report.id+'/decision',{decision:'approved'},1,true);
+      expect((await project.reload()).status).toBe('closed');
+      for(const format of ['pdf','xlsx']){
+        const response=await client.get('/assessment-reports/'+report.id+'/download/'+format);
+        expect(response.status).toBe(200);
+        expect(response.headers['content-disposition']).toContain('V1.'+format);
+      }
+      const Rule=require('../src/models/account/AuditRule').default;
+      const Problem=require('../src/models/account/ProblemAccount').default;
+      const rule=await Rule.create({name:'来源测试',ruleType:'CUSTOM',severity:'HIGH',conditionLogic:{},isActive:true});
+      const problem=await Problem.create({ruleId:rule.id,taskId:require('crypto').randomUUID(),accountId:'fixture',accountNameSnapshot:'test',
+        problemDescription:'fixture',severity:'HIGH',auditBatchId:'test'});
+      const link={source:'problem',sourceId:problem.id,target:'task',targetId:id};
+      await submit('/business-links',link);
+      await submit('/business-links',link,0,false,409);
+      const related=await client.get('/business-links?type=task&id='+id);
+      expect(related.body.data.related[0].id).toBe(problem.id);
+      expect((await client.get('/business-links?type=problem&id='+problem.id)).body.data.related[0].id).toBe(id);
+      reviewer.permissions={...reviewer.permissions,problems:[]};
+      expect((await client.get('/business-links?type=task&id='+id).set('reviewer','yes')).body.data.related).toEqual([]);
+      const correction=await submit('/approvals',{kind:'report',id,reviewer:auditorUser.id,correction:'更正说明'},project.lockVersion);
+      await submit('/approvals/'+correction.id+'/decision',{decision:'approved'},1,true);
+      const versions=await client.get('/assessment-reports/'+id+'/versions');
+      expect(versions.body.data.map(v=>v.version)).toEqual([2,1]);
+      expect((await client.get('/assessment-reports/'+report.id+'/download/pdf')).status).toBe(200);
+      const matrix=await client.get('/tasks/'+id+'/plan-matrix');
+      expect(matrix.body.data.items).toHaveLength(2);
+      const planService=require('../src/services/assessment-plan.service').default;
+      const plan=await planService.create({templateId:template.id,name:'审批计划',assessmentType:'ISO 27001',defaultDepartmentId:department.id,
+        cronExpression:'0 9 1 1 *',oneTime:true,scopeSnapshot:[{assetId:assets[0].id}],matrixSnapshot:matrix.body.data.items},requestUser);
+      expect(plan.enabled).toBe(false);
+      const approval=await submit('/approvals',{kind:'plan',id:plan.id,reviewer:auditorUser.id},plan.lockVersion);
+      await submit('/approvals/'+approval.id+'/decision',{decision:'approved'},1,true);
+      expect((await plan.reload()).enabled).toBe(true);
+      await planService.trigger(plan.id,requestUser);
+      expect((await plan.reload()).enabled).toBe(false);
+      for(const route of ['/analytics/cross-module','/business-links?type=task&id='+id,'/evidence','/assessments/summary','/assessment-reports','/assessment-reports/'+id+'/versions','/approvals?mine=true']){
+        const result=await client.get(route);
+        if(result.status!==200) throw Error(route+' '+result.body.message);
+      }
+    });
+  },30000);
 });

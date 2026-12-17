@@ -209,6 +209,46 @@ describe('lookup service contract', () => {
     expect(JSON.stringify(result)).not.toContain('secret-user');
   });
 
+  test('account source lookup and selection stay within the data-source scope', async () => {
+    const sourceId = '33333333-3333-4333-8333-333333333333';
+    const scopedUser = {
+      ...user,
+      permissions: { account_tasks: ['create'] },
+      permissionScopes: { account_tasks: { create: 'all' }, data_sources: { read: 'self' } },
+    };
+    const findAndCount = vi.spyOn(DataSource, 'findAndCountAll').mockResolvedValue({ count: 0, rows: [] } as any);
+    const findSelected = vi.spyOn(DataSource, 'findAll').mockResolvedValue([] as any);
+
+    const result = await lookupService.list('account-data-sources', {
+      purpose: 'account-task-source', selectedIds: sourceId,
+    }, scopedUser);
+
+    expect((findAndCount.mock.calls[0][0] as any).where).toMatchObject({ status: 'ACTIVE', createdBy: user.userId });
+    expect((findSelected.mock.calls[0][0] as any).where).toMatchObject({ createdBy: user.userId });
+    expect(result.selectedItems).toEqual([]);
+    await expect(lookupService.assertSelectable('account-data-sources', 'account-task-source', [sourceId], scopedUser))
+      .rejects.toMatchObject({ statusCode: 404, code: 'NOT_FOUND' });
+  });
+
+  test('account task context must be accessible before lookup options are returned', async () => {
+    const scopedUser = {
+      ...user,
+      permissions: { account_tasks: ['update'] },
+      permissionScopes: { account_tasks: { update: 'self' } },
+    };
+    const taskId = '44444444-4444-4444-8444-444444444444';
+    const context = vi.spyOn(objectAccessService, 'accountTaskOrNotFound').mockRejectedValue(Object.assign(new Error('not found'), {
+      statusCode: 404, code: 'NOT_FOUND',
+    }));
+    const findAndCount = vi.spyOn(DataSource, 'findAndCountAll');
+
+    await expect(lookupService.list('account-data-sources', {
+      purpose: 'account-task-source', contextId: taskId,
+    }, scopedUser)).rejects.toMatchObject({ statusCode: 404, code: 'NOT_FOUND' });
+    expect(context).toHaveBeenCalledWith(taskId, scopedUser, 'update');
+    expect(findAndCount).not.toHaveBeenCalled();
+  });
+
   test('finds rules after the former 20 item cap by human-readable name', async () => {
     const rule: any = {
       id: '77777777-7777-4777-8777-777777777777', name: '第二十一条规则', isActive: true,

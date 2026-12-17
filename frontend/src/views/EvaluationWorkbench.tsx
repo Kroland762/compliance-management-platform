@@ -27,7 +27,7 @@ import {
   Typography,
   Upload,
 } from 'antd';
-import { ClearOutlined, FileSearchOutlined, HistoryOutlined, SaveOutlined, SearchOutlined, SplitCellsOutlined, SyncOutlined, UploadOutlined } from '@ant-design/icons';
+import { ClearOutlined, FileSearchOutlined, FilterOutlined, HistoryOutlined, SaveOutlined, SearchOutlined, SplitCellsOutlined, SyncOutlined, UploadOutlined } from '@ant-design/icons';
 import { useParams, useSearchParams } from 'react-router-dom';
 import apiClient from '../api/client';
 import FilePreviewModal, { type PreviewableEvidenceFile } from '../components/FilePreviewModal';
@@ -47,6 +47,7 @@ import {
   type EvaluationFilters,
 } from '../utils/evaluationFilters';
 import { AuditorSelect, PersonnelSelect } from '../components/lookups';
+import { nextEvaluationStep, pendingCategory, pendingLabels, type PendingCategory, type WorklistMode, type WorklistSummary } from '../utils/evaluationWorklist';
 import {
   ColumnFilterButton,
   DynamicColumnFilterControl,
@@ -241,6 +242,15 @@ export default function EvaluationWorkbench() {
   const [searchParams, setSearchParams] = useSearchParams();
   const can = useAuthStore((state) => state.hasPermission);
   const user = useAuthStore((state) => state.user);
+  const supportsWorklist = can('evaluations', 'answer');
+  const initialMode: WorklistMode = searchParams.get('worklist') === 'all' ? 'all' : 'mine';
+  const initialCategory = searchParams.get('pendingCategory') as PendingCategory | null;
+  const [worklistMode, setWorklistMode] = useState<WorklistMode>(initialMode);
+  const [category, setCategory] = useState<PendingCategory | undefined>(initialCategory && initialCategory in pendingLabels ? initialCategory : undefined);
+  const worklistModeRef = useRef(worklistMode);
+  const categoryRef = useRef(category);
+  const [worklistSummary, setWorklistSummary] = useState<WorklistSummary>();
+  const mutationRefreshRevision = useRef(0);
   const [task, setTask] = useState<any>();
   const [scopeAssets, setScopeAssets] = useState<any[]>([]);
   const [items, setItems] = useState<any[]>([]);
@@ -263,7 +273,10 @@ export default function EvaluationWorkbench() {
   const [previewFile, setPreviewFile] = useState<PreviewableEvidenceFile | null>(null);
   const initialPage = Math.max(1, Number(searchParams.get('page')) || 1);
   const initialPageSize = [20, 50, 100].includes(Number(searchParams.get('pageSize'))) ? Number(searchParams.get('pageSize')) : 20;
-  const initialFilters = compactEvaluationFilters(parseEvaluationFilters(searchParams.get('filters')));
+  const initialFilters = compactEvaluationFilters({
+    ...parseEvaluationFilters(searchParams.get('filters')),
+    ...(supportsWorklist ? { mine: undefined } : {}),
+  });
   const initialQuery = searchParams.get('q') || '';
   const [queryDraft, setQueryDraft] = useState(initialQuery);
   const [filterDraft, setFilterDraft] = useState<EvaluationFilters>(initialFilters);
@@ -315,6 +328,7 @@ export default function EvaluationWorkbench() {
     return {
       page,
       pageSize,
+      ...(supportsWorklist ? { worklist: worklistModeRef.current, pendingCategory: categoryRef.current } : {}),
       ...(q.trim() ? { q: q.trim() } : {}),
       ...(hasEvaluationFilters(compact) ? { filters: JSON.stringify(compact) } : {}),
     };
@@ -322,6 +336,10 @@ export default function EvaluationWorkbench() {
 
   const syncUrl = (page: number, pageSize: number, q: string, filters: EvaluationFilters) => {
     const params: Record<string, string> = { page: String(page), pageSize: String(pageSize) };
+    if (supportsWorklist) {
+      params.worklist = worklistModeRef.current;
+      if (categoryRef.current) params.pendingCategory = categoryRef.current;
+    }
     if (q.trim()) params.q = q.trim();
     const compact = compactEvaluationFilters(filters);
     if (hasEvaluationFilters(compact)) params.filters = JSON.stringify(compact);
@@ -345,6 +363,8 @@ export default function EvaluationWorkbench() {
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
+      const summary = evaluationResponse.data?.summary?.worklist as WorklistSummary | undefined;
+      setWorklistSummary(summary);
       setItems(evaluationResponse.data?.items || []);
       itemsRef.current = evaluationResponse.data?.items || [];
       setPagination({
@@ -373,17 +393,35 @@ export default function EvaluationWorkbench() {
   };
 
   useEffect(() => {
+    answerDrafts.current.clear();
+    setDirtyItemIds(new Set());
+    setReviewDrafts({});
+    setReviewErrors({});
+    setSelected([]);
+    worklistModeRef.current = initialMode;
+    categoryRef.current = initialCategory && initialCategory in pendingLabels ? initialCategory : undefined;
+    setWorklistMode(worklistModeRef.current);
+    setCategory(categoryRef.current);
+    appliedQueryRef.current = initialQuery;
+    appliedFiltersRef.current = initialFilters;
+    queryDraftRef.current = initialQuery;
+    filterDraftRef.current = initialFilters;
+    setQueryDraft(initialQuery);
+    setFilterDraft(initialFilters);
     setConfigError('');
+    let disposed = false;
     void Promise.all([
       apiClient.get(`/tasks/${id}`),
       apiClient.get(`/tasks/${id}/assets`),
       loadFilterOptions(),
     ]).then(([taskResponse, scopeResponse]: any[]) => {
+      if (disposed) return;
       setTask(taskResponse.data);
       setScopeAssets(scopeResponse.data?.items || []);
     }).catch((error) => setConfigError(getApiErrorMessage(error, '评估表配置加载失败')));
     void loadPage(initialPage, initialPageSize, initialQuery, initialFilters);
     return () => {
+      disposed = true;
       if (filterApplyTimer.current) clearTimeout(filterApplyTimer.current);
       requestController.current?.abort();
     };
@@ -400,10 +438,42 @@ export default function EvaluationWorkbench() {
   }, [reviewDrafts]);
 
   const replaceItem = (updated: any) => setItems((current) => {
-    const next = current.map((item) => item.id === updated.id ? updated : item);
+    const next = current.map((item) => item.id === updated.id && Number(updated.lockVersion ?? 0) >= Number(item.lockVersion ?? 0) ? updated : item);
     itemsRef.current = next;
     return next;
   });
+
+  // Refresh persisted values and counts without replacing the visible page or collapsing domains.
+  // A submitted row stays in place until the next explicit filter/page reload.
+  const refreshAfterMutation = async (itemIds: string[]) => {
+    if (!worklistSummary) { await load(); return; }
+    const currentRequest = requestController.current;
+    const revision = ++mutationRefreshRevision.current;
+    try {
+      const [summaryResponse, ...responses]: any[] = await Promise.all([
+        apiClient.get(`/tasks/${id}/evaluations`, { params: requestParams(1, 1, appliedQueryRef.current, appliedFiltersRef.current) }),
+        ...itemIds.map((itemId) => apiClient.get(`/evaluations/${itemId}`)),
+      ]);
+      if (currentRequest !== requestController.current || currentRequest?.signal.aborted) return;
+      responses.forEach((response) => replaceItem(response.data));
+      if (revision !== mutationRefreshRevision.current) return;
+      setWorklistSummary(summaryResponse.data.summary.worklist);
+      setPagination((current) => ({ ...current, total: summaryResponse.data.pagination.total }));
+    } catch (error) {
+      if (revision === mutationRefreshRevision.current && currentRequest === requestController.current && !currentRequest?.signal.aborted) {
+        setLoadError(getApiErrorMessage(error, '操作已保存，但待办信息刷新失败，请刷新重试'));
+      }
+    }
+  };
+
+  const changeWorklist = (mode: WorklistMode, nextCategory?: PendingCategory) => {
+    if (filterApplyTimer.current) clearTimeout(filterApplyTimer.current);
+    worklistModeRef.current = mode;
+    categoryRef.current = nextCategory;
+    setWorklistMode(mode);
+    setCategory(nextCategory);
+    void applyFilters(queryDraftRef.current, filterDraftRef.current);
+  };
 
   const updateAnswerDraft = (item: any, description: string) => {
     const savedDescription = item.currentStatusDescription || '';
@@ -452,6 +522,26 @@ export default function EvaluationWorkbench() {
     delete next[itemId];
     return next;
   });
+
+  const revisions=useRef(new Map<string,number>());
+  const personalDraft=async(item:any,save:boolean)=>{
+    try{
+      const url='/assessment-drafts/'+item.id;
+      const {data}=await apiClient.get(url);
+      if(!save){
+        if(!data.text) return message.info('没有适用当前版本的草稿');
+        if(dirtyItemIds.has(item.id) && !window.confirm('覆盖当前未保存的填写内容？')) return;
+        updateAnswerDraft(item,data.text);
+        revisions.current.set(item.id,data.revision);
+        return;
+      }
+      if(data.text && !revisions.current.has(item.id) && !window.confirm('覆盖已保存的个人草稿？')) return;
+      const saved=await apiClient.put(url,{text:answerValue(item),revision:revisions.current.get(item.id)??data.revision},
+        {headers:{'If-Match':String(item.lockVersion),'Idempotency-Key':crypto.randomUUID()}});
+      revisions.current.set(item.id,saved.data.revision);
+      message.success('已保存个人草稿，尚未提交');
+    }catch(e){message.error(getApiErrorMessage(e,'无法处理草稿'));}
+  };
 
   const persistAnswerDraft = async (item: any) => {
     if (!answerDrafts.current.has(item.id)) return item;
@@ -505,6 +595,7 @@ export default function EvaluationWorkbench() {
       });
       replaceItem(response.data);
       message.success('关联资产已更新');
+      if (worklistSummary) await refreshAfterMutation([item.id]);
     } catch (error) { message.error(getApiErrorMessage(error, '资产关联更新失败')); }
   };
 
@@ -521,6 +612,7 @@ export default function EvaluationWorkbench() {
       });
       replaceItem(response.data);
       message.success('责任人已更新并通知新责任人');
+      if (worklistSummary) await loadPage(1);
     } catch (error) { message.error(getApiErrorMessage(error, '责任人改派失败')); }
     finally { setSaving((current) => ({ ...current, [item.id]: false })); }
   };
@@ -553,7 +645,7 @@ export default function EvaluationWorkbench() {
       const savedItem = await persistAnswerDraft(currentItem);
       await apiClient.post(`/evaluations/${item.id}/submit`, {}, { headers: { 'If-Match': `"${savedItem.lockVersion}"` } });
       message.success('评估行已提交复核');
-      await load();
+      await refreshAfterMutation([item.id]);
     } catch (error) { message.error(getApiErrorMessage(error, '提交失败')); }
     finally { setSaving((current) => ({ ...current, [item.id]: false })); }
   };
@@ -580,7 +672,7 @@ export default function EvaluationWorkbench() {
       rows.forEach((item) => clearAnswerDraft(item.id));
       message.success(`已提交 ${rows.length} 个评估行`);
       setSelected([]);
-      await load();
+      await refreshAfterMutation(rows.map((item) => item.id));
     } catch (error) { message.error(getApiErrorMessage(error, '批量提交失败，所有行均未提交')); }
     finally {
       setSaving((current) => {
@@ -598,7 +690,7 @@ export default function EvaluationWorkbench() {
     try {
       await apiClient.post(`/evaluations/${item.id}/evidence`, data, { headers: { 'Content-Type': 'multipart/form-data' } });
       message.success('证据已上传');
-      await load();
+      await refreshAfterMutation([item.id]);
     } catch (error) { message.error(getApiErrorMessage(error, '上传失败')); }
     return false;
   };
@@ -734,6 +826,7 @@ export default function EvaluationWorkbench() {
     || (can('tasks', 'update') && user?.permissionScopes?.tasks?.update === 'all'));
 
   const hasSeparateRequirementColumn = columnSchema.some((column) => column.key === 'extraData.检查内容');
+  const hasDomainColumn = columnSchema.some((column) => column.key === 'controlDomain');
 
   const renderTemplateColumn = (column: EvaluationColumnDefinition) => {
     const requirement = column.key === 'extraData.检查内容';
@@ -785,6 +878,7 @@ export default function EvaluationWorkbench() {
       ellipsis: column.key === 'controlPoint' || requirement ? false : true,
       render: (_: unknown, item: any) => column.key === 'controlPoint'
         ? <Space direction="vertical" size={4}>
+            {!hasDomainColumn && item.controlDomain && <Typography.Text type="secondary" className="evaluation-workbench-row-domain">{item.controlDomain}</Typography.Text>}
             <Typography.Text>{String(templateValue(item, column.key))}</Typography.Text>
             {!hasSeparateRequirementColumn && String(templateValue(item, 'extraData.检查内容')) !== '—' && (
               <Typography.Text type="secondary" style={{ whiteSpace: 'normal', lineHeight: 1.55 }}>
@@ -960,7 +1054,16 @@ export default function EvaluationWorkbench() {
     actions: {
       title: '流程操作', key: 'actions', width: 180, fixed: 'right',
       render: (_: unknown, item: any) => <Space direction="vertical" size={4}>
+        {supportsWorklist && item.assignedTo === user?.id && <>
+          {pendingCategory(item) && <Tag color={item.workflowStatus === 'returned' ? 'red' : 'blue'}>{pendingLabels[pendingCategory(item)!]}</Tag>}
+          <Typography.Text type={item.workflowStatus === 'returned' ? 'warning' : 'secondary'}>{nextEvaluationStep(item, dirtyItemIds.has(item.id))}</Typography.Text>
+          {item.workflowStatus === 'returned' && <Typography.Text type="secondary">审核意见：{item.reviewComment || '未记录具体审核意见，请联系审核人确认修改要求'}</Typography.Text>}
+        </>}
         <Space wrap>
+        {can('evaluations','answer') && item.assignedTo===user?.id && editableStatuses.includes(item.workflowStatus) && <>
+          <Button size="small" onClick={()=>personalDraft(item,true)}>保存草稿</Button>
+          <Button size="small" onClick={()=>personalDraft(item,false)}>恢复草稿</Button>
+        </>}
         {can('evaluations', 'submit') && editableStatuses.includes(item.workflowStatus) && <Button
           size="small"
           type="primary"
@@ -1045,17 +1148,41 @@ export default function EvaluationWorkbench() {
     activeFilterTags.push({ key: `column:${key}`, label: `${dynamicLabels.get(key) || key}：${value}`, clear: () => updateDynamicFilter(key, undefined) });
   }
 
-  return <div>
-    <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
-      <div>
+  const renderEvaluationTable = (rows: any[], tableLoading: boolean) => <Table
+      className="evaluation-workbench-table"
+      components={{ header: { cell: ResizableHeaderCell } }}
+      rowKey="id"
+      size="small"
+      sticky
+      loading={tableLoading}
+      pagination={false}
+      dataSource={rows}
+      columns={columns}
+      locale={{
+        emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={(queryDraft || hasEvaluationFilters(filterDraft)) ? '当前筛选无结果' : '暂无评估行'}>
+          {(queryDraft || hasEvaluationFilters(filterDraft)) && <Button onClick={clearAllFilters}>清除筛选</Button>}
+        </Empty>,
+      }}
+      scroll={{ x: Math.max(1500, columns.reduce((sum, column) => sum + Number(column.width || 160), 0)), y: 'calc(100vh - 300px)' }}
+      rowSelection={{
+        fixed: true,
+        selectedRowKeys: selected,
+        onChange: (keys) => setSelected((current) => [...current.filter((key) => !rows.some((row) => row.id === key)), ...keys.filter((key) => rows.some((row) => row.id === key))]),
+        getCheckboxProps: (item: any) => ({ disabled: !editableStatuses.includes(item.workflowStatus) || !String(answerValue(item)).trim() }),
+      }}
+    />;
+
+  return <div className="evaluation-workbench">
+    <div className="evaluation-workbench-heading">
+      <div className="evaluation-workbench-heading-copy">
         <Typography.Title level={3} style={{ margin: 0 }}>{task?.name || '评估表'}</Typography.Title>
-        <Typography.Text type="secondary">
-          填写内容仅在点击提交时保存；每行可关联多个资产，历史回答和证据仅作为参考。
+        <Typography.Text type="secondary" className="evaluation-workbench-intro">
+          个人草稿仅自己可恢复，点击提交后进入复核；每行可关联多个资产，历史回答和证据仅作为参考。
           {dirtyItemIds.size > 0 && <Typography.Text type="warning"> 当前有 {dirtyItemIds.size} 行未提交。</Typography.Text>}
           {Object.keys(reviewDrafts).length > 0 && <Typography.Text type="warning"> 当前有 {Object.keys(reviewDrafts).length} 行复核结论未提交。</Typography.Text>}
         </Typography.Text>
       </div>
-      <Space>
+      <Space className="evaluation-workbench-heading-actions">
         {can('tasks', 'update') && <Popconfirm
           title="同步模板列配置？"
           description="只更新列顺序、名称和显示状态，不影响已有回答、资产、证据或复核记录。"
@@ -1069,28 +1196,47 @@ export default function EvaluationWorkbench() {
           <span><Button type="primary" loading={bulkSubmitting} disabled={!selected.length} onClick={bulkSubmit}>批量提交（{selected.length}）</Button></span>
         </Tooltip>
       </Space>
-    </Space>
+    </div>
     {configError && <Alert style={{ marginBottom: 12 }} type="warning" showIcon message="评估表配置加载不完整" description={configError}
       action={<Button onClick={() => window.location.reload()}>重新加载</Button>} />}
     {loadError && <Alert style={{ marginBottom: 12 }} type="error" showIcon message="评估行加载失败" description={loadError}
       action={<Button onClick={() => void load()}>重试</Button>} />}
-    <div style={{ marginBottom: 12, padding: '8px 12px', background: '#F5F5F7', border: '1px solid #E5E5EA', borderRadius: 6 }}>
-      <Space wrap size={16}>
-        <Typography.Text>当前结果 <strong>{pagination.total}</strong> 条</Typography.Text>
-        <Typography.Text type="secondary">全部 {unfilteredTotal} 条</Typography.Text>
-        <Typography.Text type={dirtyItemIds.size ? 'warning' : 'secondary'}>未提交填写 {dirtyItemIds.size} 行</Typography.Text>
-        <Typography.Text type={Object.keys(reviewDrafts).length ? 'warning' : 'secondary'}>未提交复核 {Object.keys(reviewDrafts).length} 行</Typography.Text>
-        <Typography.Text type={selected.length ? undefined : 'secondary'}>已选择 {selected.length} 行</Typography.Text>
-      </Space>
-    </div>
-    <Space wrap size={[8, 8]} style={{ width: '100%', marginBottom: 10 }}>
+    <Space wrap style={{marginBottom:12}}>
+      {can('evaluations','answer') && <Button onClick={()=>{
+        filterDraftRef.current={workflowStatuses:['pending','in_progress','returned']};
+        setFilterDraft(filterDraftRef.current);changeWorklist('mine');
+      }}>填写视图</Button>}
+      {can('evaluations','review') && <Button onClick={()=>{
+        filterDraftRef.current={workflowStatuses:['submitted']};
+        setFilterDraft(filterDraftRef.current);changeWorklist('all');
+      }}>仅看已提交</Button>}
+    </Space>
+    {supportsWorklist && <div className="evaluation-workbench-focus"  aria-label="本人待办汇总">
+      <div className="evaluation-workbench-focus-top">
+        <Space wrap size={8}>
+          <Button type={worklistMode === 'mine' && !category ? 'primary' : 'default'} onClick={() => changeWorklist('mine')}>我的待处理项</Button>
+          <Button type={worklistMode === 'all' ? 'primary' : 'default'} onClick={() => changeWorklist('all')}>全部可见条目</Button>
+        </Space>
+        <Typography.Text type="secondary">{worklistMode === 'mine' ? '聚焦本人需要完成的评估行' : '查看权限范围内的完整评估表'}</Typography.Text>
+      </div>
+      <div className="evaluation-workbench-focus-bottom">
+        <Space wrap size={8}>
+          {worklistSummary && (Object.keys(pendingLabels) as PendingCategory[]).map((key) => <Button
+            key={key} className="evaluation-workbench-count" type={category === key ? 'primary' : 'default'} onClick={() => changeWorklist('mine', key)}
+          >{pendingLabels[key]} {worklistSummary.counts[key]} 项</Button>)}
+        </Space>
+        <Button type="text" icon={<SyncOutlined />} loading={loading} onClick={() => { setSelected([]); void loadPage(1); }}>刷新待办</Button>
+      </div>
+    </div>}
+    <div className="evaluation-workbench-toolbar">
+      <div className="evaluation-workbench-toolbar-controls">
       <Input
         allowClear
         prefix={<SearchOutlined />}
         aria-label="搜索评估点和要求"
         placeholder="搜索序号、评估点或评估要求"
         value={queryDraft}
-        style={{ width: 280 }}
+        className="evaluation-workbench-search"
         onChange={(event) => {
           const value = event.target.value;
           queryDraftRef.current = value;
@@ -1100,21 +1246,24 @@ export default function EvaluationWorkbench() {
       />
       <Select mode="multiple" allowClear showSearch maxTagCount="responsive" aria-label="筛选关联资产"
         optionFilterProp="label"
-        placeholder="关联资产" style={{ minWidth: 180, maxWidth: 300 }} value={filterDraft.assetIds || []}
+        placeholder="关联资产" className="evaluation-workbench-asset-filter" value={filterDraft.assetIds || []}
         options={scopeAssets.map((asset) => ({ value: asset.assetId, label: asset.assetNameSnapshot }))}
         onChange={(value) => updateFilters({ ...filterDraftRef.current, assetIds: value.length ? value : undefined })} />
-      <Select mode="multiple" allowClear showSearch maxTagCount="responsive" aria-label="筛选控制域"
-        placeholder="控制域" style={{ minWidth: 160, maxWidth: 280 }} value={filterDraft.controlDomains || []}
-        options={filterOptions.controlDomains.map((value) => ({ value, label: value }))}
-        onChange={(value) => updateFilters({ ...filterDraftRef.current, controlDomains: value.length ? value : undefined })} />
-      <Select mode="multiple" allowClear maxTagCount="responsive" aria-label="筛选流程状态"
-        placeholder="流程状态" style={{ minWidth: 150 }} value={filterDraft.workflowStatuses || []} options={workflowOptions}
-        onChange={(value) => updateFilters({ ...filterDraftRef.current, workflowStatuses: value.length ? value : undefined })} />
-      <Select mode="multiple" allowClear maxTagCount="responsive" aria-label="筛选符合性结论"
-        placeholder="符合性结论" style={{ minWidth: 160 }} value={filterDraft.complianceStatuses || []} options={complianceOptions}
-        onChange={(value) => updateFilters({ ...filterDraftRef.current, complianceStatuses: value.length ? value : undefined })} />
-      <Button type={filterDraft.mine ? 'primary' : 'default'} onClick={() => updateFilters({ ...filterDraftRef.current, mine: !filterDraft.mine || undefined })}>仅看待我处理</Button>
-      <Popover trigger="click" placement="bottomRight" content={<Space direction="vertical" size={10} style={{ width: 240 }}>
+      {!supportsWorklist && <Button type={filterDraft.mine ? 'primary' : 'default'} onClick={() => updateFilters({ ...filterDraftRef.current, mine: !filterDraft.mine || undefined })}>仅看待我处理</Button>}
+      <Popover trigger="click" placement="bottomRight" content={<Space direction="vertical" size={10} style={{ width: 260 }}>
+        <Typography.Text type="secondary">控制域</Typography.Text>
+        <Select mode="multiple" allowClear showSearch maxTagCount="responsive" aria-label="筛选控制域"
+          placeholder="全部控制域" style={{ width: '100%' }} value={filterDraft.controlDomains || []}
+          options={filterOptions.controlDomains.map((value) => ({ value, label: value }))}
+          onChange={(value) => updateFilters({ ...filterDraftRef.current, controlDomains: value.length ? value : undefined })} />
+        <Typography.Text type="secondary">流程状态</Typography.Text>
+        <Select mode="multiple" allowClear maxTagCount="responsive" aria-label="筛选流程状态"
+          placeholder="全部状态" style={{ width: '100%' }} value={filterDraft.workflowStatuses || []} options={workflowOptions}
+          onChange={(value) => updateFilters({ ...filterDraftRef.current, workflowStatuses: value.length ? value : undefined })} />
+        <Typography.Text type="secondary">符合性结论</Typography.Text>
+        <Select mode="multiple" allowClear maxTagCount="responsive" aria-label="筛选符合性结论"
+          placeholder="全部结论" style={{ width: '100%' }} value={filterDraft.complianceStatuses || []} options={complianceOptions}
+          onChange={(value) => updateFilters({ ...filterDraftRef.current, complianceStatuses: value.length ? value : undefined })} />
         <Typography.Text type="secondary">现状说明</Typography.Text>
         <Select allowClear value={filterDraft.answer} placeholder="全部" style={{ width: '100%' }}
           options={[{ value: 'answered', label: '已填写' }, { value: 'unanswered', label: '未填写' }]}
@@ -1125,36 +1274,16 @@ export default function EvaluationWorkbench() {
         <Typography.Text type="secondary">历史回答与证据</Typography.Text>
         <PresenceColumnFilter value={filterDraft.history} presentLabel="有历史记录" absentLabel="无历史记录"
           onChange={(value) => updateFilters({ ...filterDraftRef.current, history: value })} />
-      </Space>}><Button>更多筛选</Button></Popover>
+      </Space>}><Button icon={<FilterOutlined />}>更多筛选</Button></Popover>
       {(queryDraft || hasEvaluationFilters(filterDraft)) && <Button icon={<ClearOutlined />} onClick={clearAllFilters}>清除全部</Button>}
-    </Space>
+      </div>
+      <Typography.Text type="secondary" className="evaluation-workbench-result-count">当前 {pagination.total} 条 · 全部 {unfilteredTotal} 条</Typography.Text>
+    </div>
     {activeFilterTags.length > 0 && <Space wrap size={[4, 6]} style={{ marginBottom: 10 }} aria-label="已生效筛选条件">
       <Typography.Text type="secondary">已筛选：</Typography.Text>
       {activeFilterTags.map((item) => <Tag key={item.key} closable onClose={(event) => { event.preventDefault(); item.clear(); }}>{item.label}</Tag>)}
     </Space>}
-    {(!loadError || items.length > 0) && <Table
-      className="evaluation-workbench-table"
-      components={{ header: { cell: ResizableHeaderCell } }}
-      rowKey="id"
-      size="small"
-      sticky
-      loading={loading}
-      pagination={false}
-      dataSource={items}
-      columns={columns}
-      locale={{
-        emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={(queryDraft || hasEvaluationFilters(filterDraft)) ? '当前筛选无结果' : '暂无评估行'}>
-          {(queryDraft || hasEvaluationFilters(filterDraft)) && <Button onClick={clearAllFilters}>清除筛选</Button>}
-        </Empty>,
-      }}
-      scroll={{ x: Math.max(1500, columns.reduce((sum, column) => sum + Number(column.width || 160), 0)), y: 'calc(100vh - 300px)' }}
-      rowSelection={{
-        fixed: true,
-        selectedRowKeys: selected,
-        onChange: setSelected,
-        getCheckboxProps: (item: any) => ({ disabled: !editableStatuses.includes(item.workflowStatus) || !String(answerValue(item)).trim() }),
-      }}
-    />}
+    {(!loadError || items.length > 0) && renderEvaluationTable(items, loading)}
     {(!loadError || items.length > 0) && <Pagination
       style={{ marginTop: 16 }} current={pagination.page} pageSize={pagination.pageSize} total={pagination.total}
       showSizeChanger pageSizeOptions={[20, 50, 100]} showTotal={(total) => `筛选后 ${total} 条 / 全部 ${unfilteredTotal} 条`}

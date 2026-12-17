@@ -22,6 +22,7 @@ import {
   ProductType,
   ProductTypeQuestionnaireRule,
   ProductVersion,
+  TenantMember,
   type DossierComplianceConclusion,
   type ProductQuestionType,
 } from '../models';
@@ -31,6 +32,7 @@ import { pagination, parsePagination } from '../utils/pagination';
 import auditLogService from './audit-log.service';
 import objectAccessService from './object-access.service';
 import lookupService from './lookup.service';
+import dossierReviewerEligibility from './dossier-reviewer-eligibility.service';
 
 type RequestUser = NonNullable<Express.Request['user']>;
 const QUESTION_TYPES: ProductQuestionType[] = ['boolean', 'single_select', 'multi_select', 'short_text', 'long_text', 'number', 'date'];
@@ -121,14 +123,16 @@ class ProductComplianceService {
 
   async listProducts(query: Record<string, unknown>, user: RequestUser) {
     const { page, pageSize } = parsePagination(query as any);
-    const where: any = await objectAccessService.productScope(user);
-    if (query.status) where.status = query.status;
-    if (query.productTypeId) where.defaultProductTypeId = query.productTypeId;
-    if (query.ownerUserId) where.ownerUserId = query.ownerUserId;
-    if (query.keyword) where[Op.or] = [
+    const scope = await objectAccessService.productScope(user);
+    const filters: any = {};
+    if (query.status) filters.status = query.status;
+    if (query.productTypeId) filters.defaultProductTypeId = query.productTypeId;
+    if (query.ownerUserId) filters.ownerUserId = query.ownerUserId;
+    if (query.keyword) filters[Op.or] = [
       { code: { [Op.iLike]: `%${query.keyword}%` } },
       { name: { [Op.iLike]: `%${query.keyword}%` } },
     ];
+    const where = { [Op.and]: [scope, filters] };
     const include: any[] = [
       { model: ProductType, as: 'defaultProductType', attributes: ['id', 'name', 'code'] },
       {
@@ -403,15 +407,18 @@ class ProductComplianceService {
 
   async getDossier(id: string, user: RequestUser) {
     await objectAccessService.dossierOrNotFound(id, user);
-    return ProductComplianceDossier.findByPk(id, { include: this.dossierInclude() });
+    const dossier = await ProductComplianceDossier.findByPk(id, { include: this.dossierInclude() });
+    if (!dossier) return null;
+    const reviewer = dossier.reviewerId ? await TenantMember.findOne({ where: { userId: dossier.reviewerId }, attributes: ['displayName'] }) : null;
+    return { ...dossier.toJSON(), reviewerName: reviewer?.displayName || null };
   }
 
   async listReviewQueue(query: Record<string, unknown>, user: RequestUser) {
     const { page, pageSize } = parsePagination(query as any);
-    const productWhere = await objectAccessService.productScope(user, 'product_dossiers', 'review');
+    const dossierWhere = await objectAccessService.dossierScope(user, 'review');
     const { rows, count } = await ProductComplianceDossier.findAndCountAll({
-      where: { lifecycleStatus: 'pending_review', ...(query.reviewerId ? { reviewerId: query.reviewerId } : {}) },
-      include: [{ model: ProductVersion, as: 'productVersion', required: true, include: [{ model: Product, as: 'product', required: true, where: productWhere }] }],
+      where: { [Op.and]: [dossierWhere, { lifecycleStatus: 'pending_review', ...(query.reviewerId ? { reviewerId: query.reviewerId } : {}) }] },
+      include: [{ model: ProductVersion, as: 'productVersion', required: true, include: [{ model: Product, as: 'product', required: true }] }],
       order: [['submittedAt', 'ASC']], limit: pageSize, offset: (page - 1) * pageSize, distinct: true,
     });
     return { items: rows, pagination: pagination(page, pageSize, count) };
@@ -591,7 +598,9 @@ class ProductComplianceService {
     if (!CONCLUSIONS.includes(input.proposedConclusion)) throw new AppError(400, 'VALIDATION_ERROR', '合规结论无效');
     const dossier = await sequelize.transaction(async (transaction) => {
       const locked = await this.mutableDossier(id, user, expectedLockVersion, transaction);
-      await locked.update({ proposedConclusion: input.proposedConclusion, reviewerId: input.reviewerId || null, lockVersion: locked.lockVersion + 1 }, { transaction });
+      const reviewerId = input.reviewerId === undefined ? locked.reviewerId : input.reviewerId;
+      if (reviewerId) await dossierReviewerEligibility.assertEligible(reviewerId, locked.productVersionId, user.userId, transaction);
+      await locked.update({ proposedConclusion: input.proposedConclusion, reviewerId: reviewerId || null, lockVersion: locked.lockVersion + 1 }, { transaction });
       return locked;
     });
     await this.log(user, 'product_dossier', id, '更新档案概览');
@@ -601,6 +610,7 @@ class ProductComplianceService {
   async submit(id: string, expectedLockVersion: number, user: RequestUser) {
     const dossier = await sequelize.transaction(async (transaction) => {
       const locked = await this.mutableDossier(id, user, expectedLockVersion, transaction);
+      await dossierReviewerEligibility.assertEligible(locked.reviewerId, locked.productVersionId, user.userId, transaction);
       await this.validateForSubmission(id, transaction);
       await locked.update({ lifecycleStatus: 'pending_review', submittedBy: user.userId, submittedAt: new Date(), returnReason: null, lockVersion: locked.lockVersion + 1 }, { transaction });
       return locked;
@@ -958,7 +968,10 @@ class ProductComplianceService {
     const template = await ProductQuestionnaireTemplate.findByPk(id);
     if (!template) throw new AppError(404, 'NOT_FOUND', '问卷模板不存在');
     if (input.status && !['draft', 'active', 'retired'].includes(input.status)) throw new AppError(400, 'VALIDATION_ERROR', '问卷状态无效');
-    if (template.status !== 'draft' && (input.questions || input.name || input.version || input.seriesKey)) throw new AppError(409, 'TEMPLATE_IMMUTABLE', '已启用问卷不可修改内容，请创建新版本');
+    if (template.status !== 'draft' && input.status && input.status !== template.status && input.status !== 'retired') {
+      throw new AppError(409, 'TEMPLATE_IMMUTABLE', '已发布问卷不能重新变为草稿，请创建新版本');
+    }
+    if (template.status !== 'draft' && (input.questions || input.name || input.description !== undefined || input.version || input.seriesKey)) throw new AppError(409, 'TEMPLATE_IMMUTABLE', '已发布问卷不可修改内容，请创建新版本');
     await sequelize.transaction(async (transaction) => {
       if (template.status === 'draft' && input.questions) {
         const stableKeys = input.questions.map((question: any) => requiredText(question.stableKey, '稳定题目标识', 120));

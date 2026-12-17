@@ -1,0 +1,53 @@
+import { expect, test } from '@playwright/test';
+
+test('risk navigation, scoped dashboard, register drill-down and legacy bookmarks', async ({ page }, testInfo) => {
+  const slug = process.env.E2E_MUTATION_TENANT_SLUG;
+  test.skip(!slug, 'Requires an isolated tenant');
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/login');
+  await page.getByPlaceholder('用户名').fill(process.env.E2E_ADMIN_USERNAME || 'admin');
+  await page.getByPlaceholder('密码').fill(process.env.E2E_ADMIN_PASSWORD || 'Admin1234');
+  await page.getByPlaceholder('验证码').fill('0000');
+  await page.locator('button[type="submit"]').click();
+  await page.getByRole('row').filter({ hasText: `(${slug})` }).getByRole('button', { name: '查看用户' }).click();
+  await expect(page).toHaveURL(/\/users$/);
+  const response = page.waitForResponse(r => r.url().endsWith('/api/risks/summary'));
+  await page.getByRole('button', { name: '风险管理' }).click();
+  const summary = await response;
+  expect(summary.status()).toBe(200);
+  const data = (await summary.json()).data;
+  expect(data.trend).toHaveLength(6);
+  await expect(page.getByRole('heading', { name: '风险驾驶舱' })).toBeVisible();
+  const link = page.getByRole('link', { name: /风险总数/ });
+  await expect(link).toContainText(String(data.counts.total));
+  await expect(page.getByText('登录成功', { exact: true })).toHaveCount(0);
+  for (const name of ['风险驾驶舱', '风险台账', '新增风险', '整改行动', '我的风险待办']) {
+    await expect(page.getByRole('menuitem').filter({ hasText: name })).toBeVisible();
+  }
+  await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
+  await page.screenshot({ path: testInfo.outputPath('risk-dashboard.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.app-body .ant-layout-sider')).toHaveCSS('width', '80px');
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await expect(page.locator('.ant-menu-inline-collapsed')).toBeVisible();
+  await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
+  await page.screenshot({ path: testInfo.outputPath('risk-mobile.png'), fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 920 });
+  const list = page.waitForResponse(r => r.url().includes('/api/risks?'));
+  await link.click();
+  expect((await (await list).json()).data.pagination.total).toBe(data.counts.total);
+  await expect(page).toHaveURL(/risk-management\/risks\?metric=active/);
+  await page.getByRole('menuitem', { name: /我的风险待办/ }).click();
+  await expect(page.getByRole('tab', { name: /待确认风险/ })).toBeVisible();
+  await expect(page.getByRole('tab', { name: /待填写/ })).toHaveCount(0);
+  await page.goto('/governance?tab=remediation&page=2&pageSize=20');
+  await expect(page).toHaveURL(/risk-management\/actions\?tab=remediation&page=2&pageSize=20/);
+  await expect(page.getByRole('heading', { name: '整改行动' })).toBeVisible();
+  await page.goto('/risks?riskLevel=high');
+  await expect(page).toHaveURL(/risk-management\/risks\?riskLevel=high/);
+  await page.goto('/remediation-actions?overdue=true');
+  await expect(page).toHaveURL(/risk-management\/actions\?overdue=true/);
+  expect(errors).toEqual([]);
+});

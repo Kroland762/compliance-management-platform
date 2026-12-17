@@ -12,7 +12,7 @@ const { RangePicker } = DatePicker;
 const severityColors: Record<string, string> = { HIGH: 'red', MEDIUM: 'orange', LOW: 'green' };
 const severityLabels: Record<string, string> = { HIGH: '高', MEDIUM: '中', LOW: '低' };
 const statusColors: Record<string, string> = { PENDING: 'red', PROCESSING: 'orange', RESOLVED: 'green', AUTO_RESOLVED: 'blue', FALSE_POSITIVE: 'default', IGNORED: 'default' };
-const statusLabels: Record<string, string> = { PENDING: '待处理', PROCESSING: '处理中', RESOLVED: '已解决', AUTO_RESOLVED: '自动修复', FALSE_POSITIVE: '误报', IGNORED: '已忽略' };
+const statusLabels: Record<string, string> = { PENDING: '待处理', PROCESSING: '处理中', RESOLVED: '已解决', AUTO_RESOLVED: '复查关闭', FALSE_POSITIVE: '误报', IGNORED: '已忽略' };
 
 export default function ProblemList() {
   const can = useAuthStore((state) => state.hasPermission);

@@ -44,7 +44,7 @@ test('global administrator selects a tenant and completes core control flow', as
   await page.locator('button[type="submit"]').click();
 
   await expect(page).toHaveURL(/\/tenants$/);
-  await page.getByRole('row', { name: new RegExp(mutationTenantSlug!) })
+  await page.getByRole('row').filter({ hasText: `(${mutationTenantSlug})` })
     .getByRole('button', { name: '查看用户' })
     .click();
   await expect(page).toHaveURL(/\/users$/);

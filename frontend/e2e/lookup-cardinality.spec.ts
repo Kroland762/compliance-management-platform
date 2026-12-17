@@ -1,5 +1,7 @@
 import { expect, test, type APIResponse, type Page } from '@playwright/test';
 
+const apiBase = process.env.E2E_API_BASE_URL || 'http://127.0.0.1:3001';
+
 async function inBatches<T>(items: T[], size: number, operation: (item: T) => Promise<APIResponse>) {
   for (let offset = 0; offset < items.length; offset += size) {
     const responses = await Promise.all(items.slice(offset, offset + size).map(operation));
@@ -14,12 +16,12 @@ async function selectTenant(page: Page, tenantSlug: string) {
   await page.getByPlaceholder('验证码').fill('0000');
   await page.locator('button[type="submit"]').click();
   await expect(page).toHaveURL(/\/tenants$/);
-  await page.getByRole('row', { name: new RegExp(tenantSlug) }).getByRole('button', { name: '查看用户' }).click();
+  await page.getByRole('row').filter({ hasText: `(${tenantSlug})` }).getByRole('button', { name: '查看用户' }).click();
   await expect(page).toHaveURL(/\/users$/);
 }
 
 async function tenantApiAuth(page: Page, tenantSlug: string) {
-  const loginResponse = await page.request.post('http://127.0.0.1:3001/api/auth/login', {
+  const loginResponse = await page.request.post(`${apiBase}/api/auth/login`, {
     data: {
       username: process.env.E2E_ADMIN_USERNAME || 'admin',
       password: process.env.E2E_ADMIN_PASSWORD || 'Admin1234',
@@ -33,7 +35,7 @@ async function tenantApiAuth(page: Page, tenantSlug: string) {
     || (payload.user?.tenantId ? (payload.contexts || []).find((item: any) => item.id === payload.user.tenantId) : null);
   expect(selectedTenant?.id).toBeTruthy();
   if (payload.user?.tenantId !== selectedTenant.id) {
-    const contextResponse = await page.request.post('http://127.0.0.1:3001/api/auth/context', {
+    const contextResponse = await page.request.post(`${apiBase}/api/auth/context`, {
       headers: { Authorization: `Bearer ${token}` },
       data: { tenantId: selectedTenant.id },
     });
@@ -57,12 +59,12 @@ test('human-readable lookups find records beyond the former first-page limits', 
     'X-Tenant-ID': auth.selectedTenant.id,
   };
   const suffix = Date.now();
-  const rolesResponse = await page.request.get('http://127.0.0.1:3001/api/roles?pageSize=50', { headers });
+  const rolesResponse = await page.request.get(`${apiBase}/api/roles?pageSize=50`, { headers });
   expect(rolesResponse.ok()).toBeTruthy();
   const roles = (await rolesResponse.json()).data.items;
   const memberRole = roles.find((role: any) => role.name === '普通用户') || roles[0];
   const rootResponse = await page.request.get(
-    'http://127.0.0.1:3001/api/lookup/options/departments?purpose=user-membership&pageSize=50',
+    `${apiBase}/api/lookup/options/departments?purpose=user-membership&pageSize=50`,
     { headers },
   );
   expect(rootResponse.ok()).toBeTruthy();
@@ -71,7 +73,7 @@ test('human-readable lookups find records beyond the former first-page limits', 
 
   const departmentNames = Array.from({ length: 105 }, (_, index) =>
     `高基数部门${String(index + 1).padStart(3, '0')}-${suffix}`);
-  await inBatches(departmentNames, 12, (name) => page.request.post('http://127.0.0.1:3001/api/departments', {
+  await inBatches(departmentNames, 12, (name) => page.request.post(`${apiBase}/api/departments`, {
     headers,
     data: {
       name,
@@ -85,7 +87,7 @@ test('human-readable lookups find records beyond the former first-page limits', 
     `高基数人员${String(index + 1).padStart(3, '0')}-${suffix}`);
   await inBatches(personnelNames, 6, (displayName) => {
     const index = personnelNames.indexOf(displayName) + 1;
-    return page.request.post('http://127.0.0.1:3001/api/members', {
+    return page.request.post(`${apiBase}/api/members`, {
       headers,
       data: {
         username: `hc_${suffix}_${index}`,
@@ -98,7 +100,7 @@ test('human-readable lookups find records beyond the former first-page limits', 
 
   const dataSourceNames = Array.from({ length: 25 }, (_, index) =>
     `高基数数据源${String(index + 1).padStart(2, '0')}-${suffix}`);
-  await inBatches(dataSourceNames, 8, (name) => page.request.post('http://127.0.0.1:3001/api/account/data-sources', {
+  await inBatches(dataSourceNames, 8, (name) => page.request.post(`${apiBase}/api/account/data-sources`, {
     headers,
     data: {
       name,
@@ -113,14 +115,14 @@ test('human-readable lookups find records beyond the former first-page limits', 
 
   const ruleNames = Array.from({ length: 25 }, (_, index) =>
     `高基数规则${String(index + 1).padStart(2, '0')}-${suffix}`);
-  await inBatches(ruleNames, 10, (name) => page.request.post('http://127.0.0.1:3001/api/account/rules', {
+  await inBatches(ruleNames, 10, (name) => page.request.post(`${apiBase}/api/account/rules`, {
     headers,
-    data: { name, severity: 'LOW', conditionLogic: { operator: 'AND', conditions: [] } },
+    data: { name, severity: 'LOW', conditionLogic: { operator: 'AND', conditions: [{ field: 'mfaEnabled', operator: 'eq', value: false }] } },
   }));
 
   const lookup = async (kind: string, purpose: string, q: string) => {
     const response = await page.request.get(
-      `http://127.0.0.1:3001/api/lookup/options/${kind}?purpose=${purpose}&q=${encodeURIComponent(q)}&page=1&pageSize=20`,
+      `${apiBase}/api/lookup/options/${kind}?purpose=${purpose}&q=${encodeURIComponent(q)}&page=1&pageSize=20`,
       { headers },
     );
     expect(response.ok()).toBeTruthy();

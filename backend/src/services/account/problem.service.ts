@@ -36,6 +36,16 @@ interface BulkUpdateInput {
 }
 
 class ProblemService {
+  private async withAccountNames(items: any[]) {
+    return items.map(item => {
+      item.accountName = item.accountNameSnapshot?.trim()
+        || item.AccountDatum?.accountName?.trim()
+        || item.accountId;
+      delete item.AccountDatum;
+      return item;
+    });
+  }
+
   private assertStatus(value: unknown): ProblemStatus {
     if (!Object.values(ProblemStatus).includes(value as ProblemStatus)) {
       throw new Error(`非法问题状态: ${String(value)}`);
@@ -103,12 +113,10 @@ class ProblemService {
       ],
     });
 
+    const items = await this.withAccountNames(rows.map(r => r.toJSON() as any));
     return {
-      items: rows.map(r => {
-        const json = r.toJSON() as any;
-        json.accountName = (json as any).AccountDatum?.accountName || json.accountId;
+      items: items.map(json => {
         json.ruleName = (json as any).AuditRule?.name || json.ruleId?.substring(0, 8) || '—';
-        delete (json as any).AccountDatum;
         delete (json as any).AuditRule;
         return json;
       }),
@@ -131,10 +139,8 @@ class ProblemService {
       order: [[{ model: ProblemStatusHistory, as: 'statusHistory' }, 'changedAt', 'DESC']],
     });
     if (!problem) throw new Error('问题记录不存在');
-    const json = problem.toJSON() as any;
-    json.accountName = json.AccountDatum?.accountName || json.accountId;
+    const [json] = await this.withAccountNames([problem.toJSON() as any]);
     json.ruleName = json.AuditRule?.name || json.ruleId?.substring(0, 8) || '—';
-    delete json.AccountDatum;
     delete json.AuditRule;
     return json;
   }

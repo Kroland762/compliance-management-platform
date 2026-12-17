@@ -1,3 +1,5 @@
+import * as scoring from '../services/risk-scoring.service';
+import { riskSummary } from '../services/risk-dashboard.service';
 import { Router, Request, Response } from 'express';
 import { authenticate, authorize, authorizeAny } from '../middlewares/auth';
 import riskDomainService from '../services/risk-domain.service';
@@ -10,6 +12,24 @@ router.use(authenticate);
 
 router.get('/', authorize('risks', 'read'), asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, data: await riskDomainService.list(req.query, req.user!) });
+}));
+
+router.get('/summary', authorize('risks', 'read'), asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await riskSummary(req.user!) });
+}));
+
+const readRisk = authorize('risks', 'read');
+router.get('/scoring-model', readRisk, asyncHandler(async (_req, res) => {
+  res.json({ success: true, data: await scoring.currentModel() });
+}));
+router.put('/scoring-model', readRisk, authorize('settings', 'update'), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await scoring.publishModel(req.body, req.user!, parseExpectedLockVersion(req)) });
+}));
+router.get('/:id/assessments', readRisk, asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await scoring.history(req.params.id, req.user!, req.query.before as string | undefined) });
+}));
+router.post('/:id/assessments', readRisk, authorize('risks', 'update'), asyncHandler(async (req, res) => {
+  res.status(201).json({ success: true, data: await scoring.assess(req.params.id, req.body, req.user!, parseExpectedLockVersion(req)) });
 }));
 
 router.get('/:id', authorize('risks', 'read'), asyncHandler(async (req: Request, res: Response) => {

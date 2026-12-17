@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Links } from '../../modules/workspace/Links';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert, Breadcrumb, Button, Card, Checkbox, ConfigProvider, DatePicker, Descriptions, Form, Input, InputNumber,
   List, message, Modal, Radio, Result, Select, Space, Spin, Tabs, Tag, Typography,
@@ -10,9 +11,11 @@ import apiClient from '../../api/client';
 import { useAuthStore } from '../../store/auth';
 import { getApiErrorMessage } from '../../utils/error';
 import { conclusionLabels, platformOptions, StatusTag } from './labels';
-import { LookupSelect, SearchableSelect } from '../../components/lookups';
+import { LookupSelect, PersonnelSelect, SearchableSelect } from '../../components/lookups';
 
 const accessibleTextTheme = { token: { colorTextSecondary: '#636366', colorTextTertiary: '#636366', colorTextDescription: '#636366', colorTextPlaceholder: '#636366' } };
+
+type DraftSection = 'overview' | 'answers' | 'inventory';
 
 type EditorKind = 'permission' | 'dataItem' | 'activity' | 'thirdPartyService' | 'thirdPartyAssessment';
 type SubmissionCheck = { key: string; complete: boolean; text: string };
@@ -37,6 +40,7 @@ export function buildSubmissionChecklist(dossier: any): SubmissionCheck[] {
     { key: 'activities', complete: dossier?.personalDataDeclared !== true || Boolean(dossier?.processingActivities?.length), text: dossier?.personalDataDeclared === true && !dossier?.processingActivities?.length ? '已声明处理个人数据，请至少填写一项ROPA处理活动' : dossier?.personalDataDeclared === true ? '已填写ROPA处理活动' : 'ROPA处理活动无需填写' },
     { key: 'third-party-result', complete: !(dossier?.thirdPartyServices || []).some((service: any) => service.assessmentPassed === null || service.assessmentPassed === undefined), text: (dossier?.thirdPartyServices || []).some((service: any) => service.assessmentPassed === null || service.assessmentPassed === undefined) ? '第三方清单需明确是否通过第三方评审' : '第三方评审结果已明确' },
     { key: 'third-party-assessment', complete: !dossier?.thirdPartyServices?.length || Boolean(dossier?.thirdPartyAssessments?.length), text: dossier?.thirdPartyServices?.length && !dossier?.thirdPartyAssessments?.length ? '已填写第三方清单，请至少保留一份第三方安全评审记录' : '第三方安全评审记录无需补充' },
+    { key: 'reviewer', complete: Boolean(dossier?.reviewerId), text: dossier?.reviewerId ? '已指定复核人' : '请指定复核人' },
     { key: 'conclusion', complete: Boolean(dossier?.proposedConclusion && dossier.proposedConclusion !== 'not_assessed'), text: dossier?.proposedConclusion && dossier.proposedConclusion !== 'not_assessed' ? '已填写拟定合规结论' : '请填写拟定合规结论' },
   ];
 }
@@ -58,7 +62,11 @@ function questionControl(question: any, value: any, onChange: (value: any) => vo
 export default function DossierDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const userId = useAuthStore((state) => state.user?.id);
   const can = useAuthStore((state) => state.hasPermission);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const dirty = useRef(new Set<DraftSection>());
   const [dossier, setDossier] = useState<any>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -84,42 +92,60 @@ export default function DossierDetail() {
     try { const response: any = await apiClient.get('/product-compliance/config/data-catalog'); setDataCatalog(response.data || []); }
     catch { setDataCatalog([]); }
   };
-  const load = async () => {
+  const load = async (section?: DraftSection) => {
     setLoading(true); setLoadError('');
     try {
       const response: any = await apiClient.get(`/product-compliance/dossiers/${id}`);
       const next = response.data;
       setDossier(next);
-      setAnswers(Object.fromEntries((next.questionnaires || []).flatMap((item: any) => (item.answers || []).map((answer: any) => [answer.questionId, answer.response]))));
-      const data = (next.dataItems || []).map((item: any, index: number) => ({ ...item, clientId: item.id || `data-${index}` }));
-      setDataItems(data);
-      setPermissions((next.platformPermissions || []).map((item: any) => ({ ...item, dataItemIds: (item.dataItems || []).map((dataItem: any) => dataItem.id) })));
-      setActivities((next.processingActivities || []).map((item: any) => ({ ...item, dataItemIds: (item.dataItems || []).map((dataItem: any) => dataItem.id) })));
-      const services = (next.thirdPartyServices || []).map((item: any, index: number) => ({ ...item, clientId: item.id || `third-party-${index}` }));
-      setThirdPartyServices(services);
-      setThirdPartyAssessments((next.thirdPartyAssessments || []).map((item: any, index: number) => ({ ...item, clientId: item.id || `third-party-assessment-${index}`, serviceClientId: item.serviceId || item.service?.id || null })));
-      overviewForm.setFieldsValue({ proposedConclusion: next.proposedConclusion, reviewerId: next.reviewerId });
+      if (!section || section === 'answers') setAnswers(Object.fromEntries((next.questionnaires || []).flatMap((item: any) => (item.answers || []).map((answer: any) => [answer.questionId, answer.response]))));
+      if (!section || section === 'inventory') {
+        const data = (next.dataItems || []).map((item: any, index: number) => ({ ...item, clientId: item.id || `data-${index}` }));
+        setDataItems(data);
+        setPermissions((next.platformPermissions || []).map((item: any) => ({ ...item, dataItemIds: (item.dataItems || []).map((dataItem: any) => dataItem.id) })));
+        setActivities((next.processingActivities || []).map((item: any) => ({ ...item, dataItemIds: (item.dataItems || []).map((dataItem: any) => dataItem.id) })));
+        const services = (next.thirdPartyServices || []).map((item: any, index: number) => ({ ...item, clientId: item.id || `third-party-${index}` }));
+        setThirdPartyServices(services);
+        setThirdPartyAssessments((next.thirdPartyAssessments || []).map((item: any, index: number) => ({ ...item, clientId: item.id || `third-party-assessment-${index}`, serviceClientId: item.serviceId || item.service?.id || null })));
+      }
+      if (!section || section === 'overview') overviewForm.setFieldsValue({ proposedConclusion: next.proposedConclusion, reviewerId: next.reviewerId });
+      if (section) dirty.current.delete(section); else dirty.current.clear();
       try { const diffResponse: any = await apiClient.get(`/product-compliance/dossiers/${id}/inheritance-diff`); setDiff(diffResponse.data); }
       catch { setDiff(undefined); message.warning('继承差异暂时无法加载，不影响查看和填写档案'); }
-    } catch (error) { setDossier(undefined); setLoadError(getApiErrorMessage(error, '加载合规档案失败')); }
+    } catch (error) {
+      if (section) { message.error(getApiErrorMessage(error, '刷新已保存内容失败，请重试保存')); }
+      else { setDossier(undefined); setLoadError(getApiErrorMessage(error, '加载合规档案失败')); }
+    }
     finally { setLoading(false); }
   };
   useEffect(() => { load(); }, [id]);
   useEffect(() => { loadCatalog(); }, []);
 
   const headers = useMemo(() => ({ 'If-Match': String(dossier?.lockVersion ?? '') }), [dossier?.lockVersion]);
+  // Serialize writes and keep editing disabled until the updated lockVersion is loaded.
+  const beginSave = () => {
+    if (savingRef.current) return false;
+    savingRef.current = true; setSaving(true); return true;
+  };
+  const endSave = () => { savingRef.current = false; setSaving(false); };
+  const updateLock = (response: any) => {
+    if (Number.isInteger(response?.data?.lockVersion)) setDossier((current: any) => ({ ...current, lockVersion: response.data.lockVersion }));
+  };
   const saveOverview = async () => {
-    try { await apiClient.put(`/product-compliance/dossiers/${id}/overview`, overviewForm.getFieldsValue(), { headers }); message.success('档案概览已保存'); load(); }
-    catch (error) { message.error(getApiErrorMessage(error, '保存失败')); }
+    if (!beginSave()) return;
+    try { const response = await apiClient.put(`/product-compliance/dossiers/${id}/overview`, overviewForm.getFieldsValue(), { headers }); updateLock(response); message.success('档案概览已保存'); await load('overview'); }
+    catch (error) { message.error(getApiErrorMessage(error, '保存失败')); } finally { endSave(); }
   };
   const saveAnswers = async () => {
-    try { await apiClient.put(`/product-compliance/dossiers/${id}/answers`, { answers: Object.entries(answers).map(([questionId, response]) => ({ questionId, response })) }, { headers }); message.success('问卷已保存'); load(); }
-    catch (error) { message.error(getApiErrorMessage(error, '保存问卷失败')); }
+    if (!beginSave()) return;
+    try { const response = await apiClient.put(`/product-compliance/dossiers/${id}/answers`, { answers: Object.entries(answers).map(([questionId, response]) => ({ questionId, response })) }, { headers }); updateLock(response); message.success('问卷已保存'); await load('answers'); }
+    catch (error) { message.error(getApiErrorMessage(error, '保存问卷失败')); } finally { endSave(); }
   };
   const saveInventory = async (patch?: any) => {
+    if (!beginSave()) return;
     try {
       const declaration = patch || { permissionsDeclared: dossier.permissionsDeclared, personalDataDeclared: dossier.personalDataDeclared };
-      await apiClient.put(`/product-compliance/dossiers/${id}/inventory`, {
+      const response = await apiClient.put(`/product-compliance/dossiers/${id}/inventory`, {
         ...declaration,
         permissions: declaration.permissionsDeclared === false ? [] : permissions,
         dataItems: declaration.personalDataDeclared === false ? [] : dataItems,
@@ -127,8 +153,9 @@ export default function DossierDetail() {
         thirdPartyServices: declaration.personalDataDeclared === false ? [] : thirdPartyServices,
         thirdPartyAssessments: declaration.personalDataDeclared === false ? [] : thirdPartyAssessments,
       }, { headers });
-      message.success('合规清单与ROPA已保存'); load();
-    } catch (error) { message.error(getApiErrorMessage(error, '保存清单失败')); }
+      updateLock(response);
+      message.success('合规清单与ROPA已保存'); await load('inventory');
+    } catch (error) { message.error(getApiErrorMessage(error, '保存清单失败')); } finally { endSave(); }
   };
 
   const openEditor = (kind: EditorKind, index = -1) => {
@@ -146,11 +173,13 @@ export default function DossierDetail() {
       const value = await entityForm.validateFields();
       const setter = editor.kind === 'permission' ? setPermissions : editor.kind === 'dataItem' ? setDataItems : editor.kind === 'activity' ? setActivities : editor.kind === 'thirdPartyService' ? setThirdPartyServices : setThirdPartyAssessments;
       const source = editor.kind === 'permission' ? permissions : editor.kind === 'dataItem' ? dataItems : editor.kind === 'activity' ? activities : editor.kind === 'thirdPartyService' ? thirdPartyServices : thirdPartyAssessments;
+      dirty.current.add('inventory');
       setter(editor.index < 0 ? [...source, value] : source.map((item, index) => index === editor.index ? { ...item, ...value } : item));
       setEditor(null); entityForm.resetFields();
     } catch {}
   };
   const removeEntity = (kind: EditorKind, index: number) => {
+    dirty.current.add('inventory');
     if (kind === 'permission') setPermissions((items) => items.filter((_, i) => i !== index));
     if (kind === 'dataItem') {
       const clientId = dataItems[index].clientId;
@@ -168,12 +197,16 @@ export default function DossierDetail() {
   };
 
   const submit = async () => {
-    try { await apiClient.post(`/product-compliance/dossiers/${id}/submit`, {}, { headers }); message.success('档案已提交复核'); load(); }
+    if (savingRef.current) return;
+    if (dirty.current.size) { message.warning('存在未保存的修改，请先保存各分区后再提交复核'); return; }
+    if (!dossier.reviewerId) { message.warning('请先在概览中指定复核人并保存'); return; }
+    if (!beginSave()) return;
+    try { await apiClient.post(`/product-compliance/dossiers/${id}/submit`, {}, { headers }); message.success('档案已提交复核'); await load(); }
     catch (error: any) {
       const details = error?.error?.details?.errors;
       if (Array.isArray(details)) Modal.warning({ title: '档案尚未完整', content: <List size="small" dataSource={details} renderItem={(item) => <List.Item>{item}</List.Item>} /> });
       else message.error(getApiErrorMessage(error, '提交失败'));
-    }
+    } finally { endSave(); }
   };
   const returnForChanges = async () => {
     try { const values = await reviewForm.validateFields(); await apiClient.post(`/product-compliance/dossiers/${id}/return`, { reason: values.reason }, { headers }); message.success('档案已退回'); setReturnOpen(false); load(); }
@@ -188,15 +221,18 @@ export default function DossierDetail() {
     catch (error) { message.error(getApiErrorMessage(error, '创建修订失败')); }
   };
   const openQuestionnaires = () => {
+    if (dirty.current.has('answers')) { message.warning('请先保存问卷答案，再调整适用问卷'); return; }
     questionnaireForm.setFieldsValue({ templateIds: (dossier.questionnaires || []).map((item: any) => item.templateId), reason: undefined });
     setQuestionnaireOpen(true);
   };
   const saveQuestionnaires = async () => {
+    if (!beginSave()) return;
     try {
       const values = await questionnaireForm.validateFields();
-      await apiClient.put(`/product-compliance/dossiers/${id}/questionnaires`, values, { headers });
-      message.success('适用问卷组合已调整'); setQuestionnaireOpen(false); load();
-    } catch (error: any) { if (!error?.errorFields) message.error(getApiErrorMessage(error, '调整问卷失败')); }
+      const response = await apiClient.put(`/product-compliance/dossiers/${id}/questionnaires`, values, { headers });
+      updateLock(response);
+      message.success('适用问卷组合已调整'); setQuestionnaireOpen(false); await load('answers');
+    } catch (error: any) { if (!error?.errorFields) message.error(getApiErrorMessage(error, '调整问卷失败')); } finally { endSave(); }
   };
   const applyCatalogItem = (catalogItemId: string) => {
     const item = dataCatalog.find((candidate) => candidate.id === catalogItemId);
@@ -221,13 +257,15 @@ export default function DossierDetail() {
       URL.revokeObjectURL(url);
     } catch (error) { message.error(getApiErrorMessage(error, '导出失败')); }
   };
+  const returnToReview = can('product_dossiers', 'review') && dossier?.productVersion?.product?.ownerUserId !== userId;
+  const returnPath = returnToReview ? '/product-compliance/review' : '/product-compliance/products';
   const breadcrumb = <Breadcrumb style={{ marginBottom: 16 }} items={[
-    { title: <a onClick={() => navigate('/product-compliance/products')}>产品台账</a> },
-    ...(dossier?.productVersion?.product ? [{ title: <a onClick={() => navigate(`/product-compliance/products/${dossier.productVersion.productId}`)}>{dossier.productVersion.product.name}</a> }] : []),
+    { title: <a onClick={() => navigate(returnPath)}>{returnToReview ? '待复核档案' : '产品台账'}</a> },
+    ...(!returnToReview && dossier?.productVersion?.product ? [{ title: <a onClick={() => navigate(`/product-compliance/products/${dossier.productVersion.productId}`)}>{dossier.productVersion.product.name}</a> }] : []),
     { title: dossier ? `${dossier.productVersion.version} · R${dossier.revisionNumber}` : '合规档案' },
   ]} />;
   if (loading && !dossier) return <ConfigProvider theme={accessibleTextTheme}><div>{breadcrumb}<Card><div style={{ padding: 48, textAlign: 'center' }}><Space direction="vertical"><Spin /><Typography.Text type="secondary">正在加载合规档案...</Typography.Text></Space></div></Card></div></ConfigProvider>;
-  if (loadError || !dossier) return <ConfigProvider theme={accessibleTextTheme}><div>{breadcrumb}<Card><Result status="error" title="无法加载合规档案" subTitle={loadError || '档案不存在或已无法访问'} extra={<Space><Button onClick={() => navigate('/product-compliance/products')}>返回产品台账</Button><Button type="primary" onClick={load}>重试</Button></Space>} /></Card></div></ConfigProvider>;
+  if (loadError || !dossier) return <ConfigProvider theme={accessibleTextTheme}><div>{breadcrumb}<Card><Result status="error" title="无法加载合规档案" subTitle={loadError || '档案不存在或已无法访问'} extra={<Space><Button onClick={() => navigate(returnPath)}>{returnToReview ? '返回待复核' : '返回产品台账'}</Button><Button type="primary" onClick={() => load()}>重试</Button></Space>} /></Card></div></ConfigProvider>;
   const version = dossier.productVersion;
   const releaseOverdue = version.plannedReleaseDate && dayjs(version.plannedReleaseDate).isBefore(dayjs(), 'day') && dossier.lifecycleStatus !== 'confirmed';
   const submissionChecklist = buildSubmissionChecklist(dossier);
@@ -241,7 +279,7 @@ export default function DossierDetail() {
       {(assignment.answers || []).sort((a: any, b: any) => (a.question?.sortOrder || 0) - (b.question?.sortOrder || 0)).map((answer: any) => <div key={answer.id} style={{ marginBottom: 20 }}>
         <Space><Typography.Text strong>{answer.question?.title}</Typography.Text>{answer.question?.required ? <Tag color="red">必填</Tag> : null}{answer.inheritanceStatus === 'inherited' ? <Tag color="blue">已继承</Tag> : answer.inheritanceStatus === 'modified' ? <Tag color="orange">已修改</Tag> : null}</Space>
         {answer.question?.description ? <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>{answer.question.description}</Typography.Paragraph> : null}
-        {questionControl(answer.question, answers[answer.questionId], (value) => setAnswers((current) => ({ ...current, [answer.questionId]: value })), !mutable)}
+        {questionControl(answer.question, answers[answer.questionId], (value) => { dirty.current.add('answers'); setAnswers((current) => ({ ...current, [answer.questionId]: value })); }, !mutable || saving)}
       </div>)}
     </Card>)}
     {mutable && items.length ? <Button type="primary" onClick={saveAnswers}>保存问卷</Button> : null}
@@ -264,10 +302,10 @@ export default function DossierDetail() {
       { key: 'change', label: '变更声明', children: version.changeDeclaration?.summary || '—', span: 2 },
     ]} />
     {dossier.sourceDossierId ? <Alert type="info" showIcon message={`本档案继承自历史档案：${diff?.answers?.inherited || 0} 个答案已继承，${diff?.answers?.modified || 0} 个答案已修改，${diff?.answers?.new || 0} 个答案待确认`} /> : null}
-    <Card size="small" title="拟定结论"><Form form={overviewForm} layout="inline"><Form.Item name="proposedConclusion" label="拟定合规结论" rules={[{ required: true }]}><Select disabled={!mutable} style={{ width: 180 }} options={Object.entries(conclusionLabels).map(([value, option]) => ({ value, label: option.label }))} /></Form.Item>{mutable ? <Button type="primary" onClick={saveOverview}>保存概览</Button> : null}</Form></Card>
+    <Card size="small" title="拟定结论"><Form form={overviewForm} layout="inline" onValuesChange={() => dirty.current.add('overview')}><Form.Item name="proposedConclusion" label="拟定合规结论" rules={[{ required: true }]}><Select disabled={!mutable || saving} style={{ width: 180 }} options={Object.entries(conclusionLabels).map(([value, option]) => ({ value, label: option.label }))} /></Form.Item>{mutable ? <Form.Item name="reviewerId" label="复核人"><PersonnelSelect purpose="product-dossier-reviewer" contextId={id} disabled={saving} style={{ width: 240 }} /></Form.Item> : <Form.Item label="复核人"><Typography.Text>{dossier.reviewerName || (dossier.reviewerId ? '原复核人已不在当前租户' : '未指定')}</Typography.Text></Form.Item>}{mutable ? <Button type="primary" onClick={saveOverview}>保存概览</Button> : null}</Form></Card>
   </Space>;
 
-  const declarationControls = <Card size="small"><Space direction="vertical" size={12}><Space><Typography.Text strong>是否申请平台权限</Typography.Text><Radio.Group disabled={!mutable} value={dossier.permissionsDeclared} onChange={(event) => saveInventory({ permissionsDeclared: event.target.value, personalDataDeclared: dossier.personalDataDeclared })} options={[{ value: true, label: '是，维护权限清单' }, { value: false, label: '否，明确不申请' }]} /></Space><Space><Typography.Text strong>是否处理个人数据</Typography.Text><Radio.Group disabled={!mutable} value={dossier.personalDataDeclared} onChange={(event) => saveInventory({ permissionsDeclared: dossier.permissionsDeclared, personalDataDeclared: event.target.value })} options={[{ value: true, label: '是，维护信息类型、ROPA与第三方清单' }, { value: false, label: '否，明确不处理' }]} /></Space></Space></Card>;
+  const declarationControls = <Card size="small"><Space direction="vertical" size={12}><Space><Typography.Text strong>是否申请平台权限</Typography.Text><Radio.Group disabled={!mutable || saving} value={dossier.permissionsDeclared} onChange={(event) => saveInventory({ permissionsDeclared: event.target.value, personalDataDeclared: dossier.personalDataDeclared })} options={[{ value: true, label: '是，维护权限清单' }, { value: false, label: '否，明确不申请' }]} /></Space><Space><Typography.Text strong>是否处理个人数据</Typography.Text><Radio.Group disabled={!mutable || saving} value={dossier.personalDataDeclared} onChange={(event) => saveInventory({ permissionsDeclared: dossier.permissionsDeclared, personalDataDeclared: event.target.value })} options={[{ value: true, label: '是，维护信息类型、ROPA与第三方清单' }, { value: false, label: '否，明确不处理' }]} /></Space></Space></Card>;
   const permissionsAndData = <Space direction="vertical" size={16} style={{ width: '100%' }}>
     {declarationControls}
     {dossier.permissionsDeclared !== false ? listSection('permission', permissions, '权限清单', (item) => `${item.operatingSystem || item.platform} · ${item.purpose} · ${item.required ? '必要' : '可选'}`) : null}
@@ -289,10 +327,11 @@ export default function DossierDetail() {
     {mutable ? <Button type="primary" onClick={() => saveInventory()}>保存第三方安全评审</Button> : null}
   </Space>;
 
-  return <ConfigProvider theme={accessibleTextTheme}><div>
+  return <ConfigProvider theme={accessibleTextTheme} componentDisabled={saving}><div>
     {breadcrumb}
-    <Space style={{ marginBottom: 16 }}><Button icon={<ArrowLeftOutlined />} onClick={() => navigate(`/product-compliance/products/${version.productId}`)}>返回产品</Button></Space>
+    <Space style={{ marginBottom: 16 }}><Button icon={<ArrowLeftOutlined />} onClick={() => navigate(returnToReview ? returnPath : `/product-compliance/products/${version.productId}`)}>{returnToReview ? '返回待复核' : '返回产品'}</Button></Space>
     <Space style={{ width: '100%', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
+      <Links type="dossier" id={dossier.id}/>
       <div><Typography.Title level={3} style={{ margin: 0 }}>{version.product?.name} · {version.version}</Typography.Title><Space><StatusTag value={dossier.lifecycleStatus} /><StatusTag conclusion value={dossier.complianceConclusion} /></Space></div>
       <Space><Button icon={<DownloadOutlined />} onClick={downloadExport}>导出Excel</Button>{mutable && can('product_dossiers', 'submit') ? <Button type="primary" onClick={submit}>提交复核</Button> : null}{dossier.lifecycleStatus === 'pending_review' && can('product_dossiers', 'review') ? <Button onClick={() => { reviewForm.resetFields(); setReturnOpen(true); }}>退回修改</Button> : null}{dossier.lifecycleStatus === 'pending_review' && can('product_dossiers', 'confirm') ? <Button type="primary" onClick={() => { reviewForm.setFieldsValue({ conclusion: dossier.proposedConclusion === 'not_assessed' ? undefined : dossier.proposedConclusion }); setConfirmOpen(true); }}>确认档案</Button> : null}{dossier.lifecycleStatus === 'confirmed' && can('product_dossiers', 'revise') ? <Button onClick={revise}>创建修订</Button> : null}</Space>
     </Space>

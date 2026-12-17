@@ -394,6 +394,7 @@ class AuditTaskService {
       // 批量评估
       const evaluationResults = await ruleEngineService.evaluateBatch(accountIds, ruleIds, task.sourceId);
       const matchedResults = evaluationResults.filter(r => r.matched);
+      const evaluatedKeys = new Set(evaluationResults.map(r => `${r.accountId}::${r.ruleId}`));
 
       // === 阶段4: 去重 & 自动解决 ===
       await execution.update({ currentPhase: ExecutionPhase.SAVING, phaseProgress: 80, heartbeatAt: new Date() });
@@ -417,13 +418,13 @@ class AuditTaskService {
         },
       });
 
-      // 4c. 自动解决：上一批次中存在但本次不再触发的问题 → AUTO_RESOLVED
+      // 4c. 仅在本轮成功评估的账户和启用规则范围内，才能确认旧问题不再触发。
       const currentProblemKeys = new Set(newProblems.keys());
       let autoResolvedCount = 0;
 
       for (const prev of previousProblems) {
         const key = `${prev.accountId}::${prev.ruleId}`;
-        if (!currentProblemKeys.has(key)) {
+        if (evaluatedKeys.has(key) && !currentProblemKeys.has(key)) {
           await sequelize.transaction(async (transaction) => {
             const fromStatus = prev.status;
             await prev.update({
@@ -445,12 +446,17 @@ class AuditTaskService {
       }
 
       // 4d. 跨任务去重 & 保存新问题
-      // 4d.1 查询跨任务中已存在的相同 accountId+ruleId 问题
+      // 4d.1 仅在同一数据源内跨任务去重；不同系统可能使用相同的账户 ID。
       const matchedAccountIds = [...newProblems.values()].map(r => r.accountId);
       const matchedRuleIds = [...new Set([...newProblems.values()].map(r => r.ruleId))];
-      const crossTaskProblems = matchedAccountIds.length > 0 ? await ProblemAccount.findAll({
+      const sameSourceTasks = matchedAccountIds.length > 0 ? await AccountAuditTask.findAll({
+        where: { sourceId: task.sourceId, id: { [Op.ne]: id } },
+        attributes: ['id'],
+      }) : [];
+      const sameSourceTaskIds = sameSourceTasks.map(otherTask => otherTask.id);
+      const crossTaskProblems = sameSourceTaskIds.length > 0 ? await ProblemAccount.findAll({
         where: {
-          taskId: { [Op.ne]: id },
+          taskId: { [Op.in]: sameSourceTaskIds },
           accountId: { [Op.in]: matchedAccountIds },
           ruleId: { [Op.in]: matchedRuleIds },
           status: { [Op.in]: [ProblemStatus.PENDING, ProblemStatus.PROCESSING] },
@@ -497,6 +503,7 @@ class AuditTaskService {
             accountDataId: result.accountDataId,
             ruleId: result.ruleId,
             accountId: result.accountId,
+            accountNameSnapshot: result.accountName?.trim() || null,
             problemDescription: `[${result.ruleName}] ${result.description}`,
             severity: result.severity,
             status: ProblemStatus.PENDING,

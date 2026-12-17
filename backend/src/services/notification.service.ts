@@ -1,7 +1,7 @@
 import { Notification, NotificationType } from '../models';
 import { parsePagination, pagination } from '../utils/pagination';
 import { AppError } from '../utils/http';
-import type { Transaction } from 'sequelize';
+import { Op, type Transaction } from 'sequelize';
 
 class NotificationService {
   async create(
@@ -17,15 +17,19 @@ class NotificationService {
     } as any, { transaction });
   }
 
-  async getNotifications(userId: string, query: { page?: number; pageSize?: number; isRead?: boolean }) {
+  async getNotifications(userId: string, query: { page?: number; pageSize?: number; isRead?: boolean; keyword?: string }) {
     const { page, pageSize } = parsePagination(query);
     const { isRead } = query;
     const where: any = { userId };
+    if (typeof query.keyword === 'string' && query.keyword.trim()) {
+      const pattern = { [Op.iLike]: '%' + query.keyword.trim() + '%' };
+      where[Op.or] = [{title:pattern},{content:pattern}];
+    }
     if (isRead !== undefined) where.isRead = isRead;
 
     const { count, rows } = await Notification.findAndCountAll({
       where,
-      order: [['createdAt', 'DESC']],
+      order: [['createdAt', 'DESC'], ['id','DESC']],
       limit: pageSize,
       offset: (page - 1) * pageSize,
     });

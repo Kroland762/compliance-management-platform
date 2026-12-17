@@ -1,3 +1,4 @@
+import { connect,originInfo } from '../modules/workspace/Links';
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { Alert, Button, Card, DatePicker, Form, Input, Select, Space, Spin, Typography, message } from 'antd';
 import dayjs from 'dayjs';
@@ -79,6 +80,7 @@ export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: 
         : await riskApi.create(payload, idempotencyKey.current);
       setRisk(response.data);
       message.success(editing ? '风险已更新' : '风险已创建');
+      if(!editing) await connect(originInfo(),'risk',response.data.id);
       navigate(`/risks/${response.data.id}`);
     } catch (error: any) {
       if (error?.error?.code === 'CONFLICT') {
@@ -113,7 +115,7 @@ export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: 
         ? '独立风险不属于评估项目，由指定审核人负责确认与整改验证。'
         : '评估风险的来源由评估关系确定，可修改风险资料和受影响资产。'}</Typography.Paragraph>
       {!assignmentOnly && <Form form={form} layout="vertical" disabled={saving || assigning} onFinish={submit} initialValues={{
-        discoverySource: 'daily_operations', riskLevel: 'medium', treatmentStrategy: 'mitigate', assets: [{}],
+        title:originInfo()?.title, discoverySourceDetail:originInfo()?.title, discoverySource: originInfo()?(originInfo()?.source==='problem'?'internal_audit':'other'):'daily_operations', riskLevel: 'medium', treatmentStrategy: 'mitigate', assets: [{}],
       }}>
         <Card title="基本信息" style={{ marginBottom: 16 }}>
           <Form.Item name="title" label="标题" rules={[{ required: true, whitespace: true }]}><Input maxLength={200} /></Form.Item>
@@ -165,7 +167,7 @@ export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: 
             } }]}>
             <PersonnelSelect purpose="risk-reviewer" contextId={id} placeholder="输入具备确认/验证权限的人员姓名" />
           </Form.Item>
-          <Button type="primary" htmlType="submit" loading={assigning}>分配审核人</Button>
+          <Button type="primary" htmlType="submit" aria-label="分配审核人" loading={assigning}>分配审核人</Button>
         </Form>}
       </Card>}
       {assignmentOnly && <Button style={{ marginTop: 16 }} onClick={() => navigate(`/risks/${id}`)}>返回风险详情</Button>}

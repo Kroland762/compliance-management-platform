@@ -18,6 +18,9 @@ export default function RuleList() {
   const [activeTab, setActiveTab] = useState<'BUILTIN' | 'CUSTOM'>('BUILTIN');
   const [rules, setRules] = useState<Rule[]>([]);
   const [loading, setLoading] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
   const [severityFilter, setSeverityFilter] = useState<string>('');
   const [toggling, setToggling] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -25,15 +28,18 @@ export default function RuleList() {
 
   const fetchRules = () => {
     setLoading(true);
-    const params: any = { ruleType: activeTab };
+    const params: any = { ruleType: activeTab, page, pageSize };
     if (severityFilter) params.severity = severityFilter;
     ruleApi.list(params)
-      .then((res: any) => setRules(res.data?.items || []))
+      .then((res: any) => {
+        setRules(res.data?.items || []);
+        setTotal(res.data?.pagination?.total || 0);
+      })
       .catch(() => message.error('获取规则列表失败'))
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { fetchRules(); }, [activeTab, severityFilter]);
+  useEffect(() => { fetchRules(); }, [activeTab, severityFilter, page, pageSize]);
 
   const handleToggle = async (id: string) => {
     setToggling(id);
@@ -52,7 +58,8 @@ export default function RuleList() {
     try {
       await ruleApi.delete(id);
       message.success('规则已删除');
-      fetchRules();
+      if (page > 1 && rules.length === 1) setPage(page - 1);
+      else fetchRules();
     } catch (err: any) {
       message.error(getApiErrorMessage(err, '删除失败'));
     }
@@ -125,7 +132,7 @@ export default function RuleList() {
           <Select
             placeholder="严重度"
             value={severityFilter || undefined}
-            onChange={v => setSeverityFilter(v || '')}
+            onChange={v => { setSeverityFilter(v || ''); setPage(1); }}
             allowClear
             style={{ width: 110 }}
             options={[
@@ -150,11 +157,18 @@ export default function RuleList() {
       }}>
         <Tabs
           activeKey={activeTab}
-          onChange={key => setActiveTab(key as 'BUILTIN' | 'CUSTOM')}
+          onChange={key => { setActiveTab(key as 'BUILTIN' | 'CUSTOM'); setPage(1); }}
           items={tabItems}
         />
         <Table columns={columns} dataSource={rules} rowKey="id" loading={loading} size="small"
-          pagination={{ pageSize: 20 }} />
+          pagination={{
+            current: page, pageSize, total, showSizeChanger: true,
+            showTotal: (count) => `共 ${count} 条`,
+            onChange: (nextPage, nextPageSize) => {
+              setPage(nextPageSize === pageSize ? nextPage : 1);
+              setPageSize(nextPageSize);
+            },
+          }} />
       </div>
       <RuleForm
         open={formOpen}

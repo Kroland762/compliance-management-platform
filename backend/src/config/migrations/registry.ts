@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { QueryTypes, type Transaction } from 'sequelize';
 import sequelize from '../database';
 import User from '../../models/User';
@@ -76,6 +76,7 @@ import {
   ProblemAccount,
   TaskExecution,
 } from '../../models/account';
+import { builtinRules, buildBuiltinConditionLogic } from '../../services/account/builtinRules';
 
 export interface Migration {
   id: string;
@@ -2287,6 +2288,178 @@ const migrations: Migration[] = [
           LATERAL jsonb_populate_record(NULL::${quoted}.findings, snapshot.before_row) original
         WHERE finding.id = snapshot.finding_id`, { transaction });
       await sequelize.query(`DROP TABLE ${quoted}.legacy_terminal_finding_snapshots`, { transaction });
+    },
+  },
+  {
+    id: '028_tenant_seed_account_builtin_rules',
+    scope: 'tenant',
+    description: 'Seed the four account audit built-in rules without overwriting tenant changes',
+    checksumSource: 'tenant:v1:four-account-builtin-rules:insert-only:tracked-safe-down',
+    up: async (schemaName, transaction) => {
+      const quoted = `"${schemaName.replace(/"/g, '""')}"`;
+      await sequelize.query(`CREATE TABLE ${quoted}.builtin_rule_seed_028 (
+        rule_id uuid PRIMARY KEY, seeded_row jsonb NOT NULL
+      )`, { transaction });
+      for (const rule of builtinRules) {
+        const conditionLogic = buildBuiltinConditionLogic(rule.builtinKey, rule.paramsConfig);
+        await sequelize.query(`WITH inserted AS (
+          INSERT INTO ${quoted}.account_audit_rules
+            (id, name, "ruleType", description, severity, "conditionLogic", "isActive",
+             "builtinKey", "paramsConfig", "createdAt", "updatedAt")
+          VALUES (:id, :name, 'BUILTIN', :description, :severity,
+            CAST(:conditionLogic AS jsonb), :isActive, :builtinKey,
+            CAST(:paramsConfig AS jsonb), now(), now())
+          ON CONFLICT ("builtinKey") DO NOTHING
+          RETURNING *
+        )
+        INSERT INTO ${quoted}.builtin_rule_seed_028 (rule_id, seeded_row)
+        SELECT id, to_jsonb(inserted) FROM inserted`, {
+          transaction,
+          replacements: {
+            id: randomUUID(), name: rule.name, description: rule.description,
+            severity: rule.severity, conditionLogic: JSON.stringify(conditionLogic),
+            isActive: rule.isActive, builtinKey: rule.builtinKey,
+            paramsConfig: JSON.stringify(rule.paramsConfig),
+          },
+        });
+      }
+    },
+    down: async (schemaName, transaction) => {
+      const quoted = `"${schemaName.replace(/"/g, '""')}"`;
+      const [{ count }] = await sequelize.query<{ count: number }>(`SELECT count(*)::int AS count
+        FROM ${quoted}.builtin_rule_seed_028 seed
+        LEFT JOIN ${quoted}.account_audit_rules rule ON rule.id = seed.rule_id
+        WHERE to_jsonb(rule) IS DISTINCT FROM seed.seeded_row
+          OR EXISTS (SELECT 1 FROM ${quoted}.account_audit_tasks task
+            WHERE seed.rule_id = ANY(task."selectedRules"))
+          OR EXISTS (SELECT 1 FROM ${quoted}.account_problems problem
+            WHERE problem."ruleId" = seed.rule_id)`, { type: QueryTypes.SELECT, transaction });
+      if (Number(count)) throw new Error('内置规则已修改或被任务/问题引用，不能安全回滚迁移028');
+      await sequelize.query(`DELETE FROM ${quoted}.account_audit_rules rule
+        USING ${quoted}.builtin_rule_seed_028 seed WHERE rule.id = seed.rule_id`, { transaction });
+      await sequelize.query(`DROP TABLE ${quoted}.builtin_rule_seed_028`, { transaction });
+    },
+  },
+  {
+    id: '029_tenant_account_problem_name_snapshot',
+    scope: 'tenant',
+    description: 'Preserve account name at problem detection and recover names only from the originally linked account row',
+    checksumSource: 'tenant:v1:problem-account-name-snapshot:exact-account-data-backfill:guarded-down',
+    up: async (schemaName, transaction) => {
+      const quoted = `"${schemaName.replace(/"/g, '""')}"`;
+      await sequelize.query(`ALTER TABLE ${quoted}.account_problems
+        ADD COLUMN IF NOT EXISTS "accountNameSnapshot" varchar(255)`, { transaction });
+      // The stored accountDataId identifies the exact import row used by the
+      // audit. A later row with the same accountId is not historical evidence.
+      await sequelize.query(`UPDATE ${quoted}.account_problems problem
+        SET "accountNameSnapshot" = NULLIF(btrim(account."accountName"), '')
+        FROM ${quoted}.account_data account,
+          ${quoted}.account_audit_tasks task
+        WHERE problem."accountNameSnapshot" IS NULL
+          AND problem."accountDataId" = account.id
+          AND problem."taskId" = task.id
+          AND problem."accountId" = account."accountId"
+          AND task."sourceId" = account."sourceId"
+          AND NULLIF(btrim(account."accountName"), '') IS NOT NULL`, { transaction });
+    },
+    down: async (schemaName, transaction) => {
+      const quoted = `"${schemaName.replace(/"/g, '""')}"`;
+      const [{ count }] = await sequelize.query<{ count: number }>(`SELECT count(*)::int AS count
+        FROM ${quoted}.account_problems problem
+        LEFT JOIN ${quoted}.account_data account
+          ON account.id = problem."accountDataId"
+          AND account."accountId" = problem."accountId"
+        LEFT JOIN ${quoted}.account_audit_tasks task ON task.id = problem."taskId"
+        WHERE problem."accountNameSnapshot" IS NOT NULL
+          AND (account.id IS NULL OR task.id IS NULL
+            OR task."sourceId" IS DISTINCT FROM account."sourceId"
+            OR problem."accountNameSnapshot" IS DISTINCT FROM NULLIF(btrim(account."accountName"), ''))`,
+      { type: QueryTypes.SELECT, transaction });
+      if (Number(count)) throw new Error('账户名快照已是唯一可信历史记录，不能安全回滚迁移029');
+      await sequelize.query(`ALTER TABLE ${quoted}.account_problems
+        DROP COLUMN "accountNameSnapshot"`, { transaction });
+    },
+  },
+  {
+    id: '030_tenant_risk_assessments',
+    scope: 'tenant',
+    description: 'Versioned scoring policies and risk assessments without historical backfill',
+    checksumSource: 'tenant:v1:risk-scoring-models:5x5:5-10-16:encrypted-assessments',
+    up: async (schemaName, transaction) => {
+      const schema = `"${schemaName.replace(/"/g, '""')}"`;
+      await sequelize.query(`CREATE TABLE ${schema}.risk_scoring_models (
+        version integer PRIMARY KEY CHECK (version > 0),
+        config jsonb NOT NULL, actor uuid, created_at timestamptz NOT NULL DEFAULT now()
+      );
+      INSERT INTO ${schema}.risk_scoring_models(version, config) VALUES
+        (1, '{"cutoffs":[5,10,16],"likelihood":["极少","不太可能","可能","很可能","几乎确定"],"impact":["轻微","较小","中等","重大","灾难性"]}');
+      CREATE TABLE ${schema}.risk_assessments (
+        risk_id uuid REFERENCES ${schema}.risk_records(id) ON DELETE RESTRICT,
+        version integer CHECK (version > 0),
+        model_version integer NOT NULL REFERENCES ${schema}.risk_scoring_models(version),
+        actor uuid NOT NULL, actor_name text NOT NULL, scores jsonb NOT NULL, rationale text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY (risk_id, version)
+      )`, { transaction });
+    },
+    down: async (schemaName, transaction) => {
+      const schema = `"${schemaName.replace(/"/g, '""')}"`;
+      await sequelize.query(`LOCK TABLE ${schema}.risk_scoring_models, ${schema}.risk_assessments IN ACCESS EXCLUSIVE MODE`, { transaction });
+      const rows = await sequelize.query(`SELECT 1 FROM ${schema}.risk_scoring_models WHERE version > 1
+        UNION ALL SELECT 1 FROM ${schema}.risk_assessments LIMIT 1`, { transaction, type: QueryTypes.SELECT });
+      if (rows.length) throw new Error('已有评分模型或评估历史，不能回滚迁移030');
+      await sequelize.query(`DROP TABLE ${schema}.risk_assessments, ${schema}.risk_scoring_models`, { transaction });
+    },
+  },
+  {
+    id: '031_tenant_assessment_governance',
+    scope: 'tenant',
+    description: 'Prospective assessment approvals, archives, drafts and source references',
+    checksumSource: 'v1:assessment-policy:requests:revisions:reports:drafts:links',
+    up: async (name, transaction) => {
+      const s = `"${name.replace(/"/g,'""')}"`;
+      await sequelize.query(`
+        CREATE TABLE ${s}.assessment_policy (id boolean PRIMARY KEY CHECK(id), activated timestamptz, actor uuid);
+        INSERT INTO ${s}.assessment_policy(id) VALUES(true);
+        CREATE TABLE ${s}.approval_requests (
+          id uuid PRIMARY KEY, kind text NOT NULL CHECK(kind IN ('plan','publish','report')),
+          plan_id uuid REFERENCES ${s}.assessment_plans(id), task_id uuid REFERENCES ${s}.audit_tasks(id),
+          CHECK((kind='plan')=(plan_id IS NOT NULL) AND num_nonnulls(plan_id,task_id)=1),
+          title text NOT NULL, applicant uuid NOT NULL, reviewer uuid NOT NULL CHECK(reviewer<>applicant),
+          snapshot text NOT NULL, digest text NOT NULL, created timestamptz NOT NULL DEFAULT now(),
+          state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','approved','rejected','withdrawn','expired')),
+          reason text, decided timestamptz, version int NOT NULL DEFAULT 1);
+        CREATE UNIQUE INDEX one_pending ON ${s}.approval_requests(kind,coalesce(task_id,plan_id)) WHERE state='pending';
+        CREATE INDEX approval_queue ON ${s}.approval_requests(reviewer,state,created);
+        CREATE TABLE ${s}.assessment_archives (
+          id uuid PRIMARY KEY REFERENCES ${s}.approval_requests(id), task_id uuid NOT NULL REFERENCES ${s}.audit_tasks(id),
+          version int NOT NULL, files jsonb NOT NULL, published timestamptz DEFAULT now(), UNIQUE(task_id,version));
+        CREATE TABLE ${s}.assessment_drafts (
+          question_id uuid REFERENCES ${s}.question_items(id) ON DELETE CASCADE, actor uuid NOT NULL,
+          source_version int NOT NULL, revision int NOT NULL, payload text NOT NULL, PRIMARY KEY(question_id,actor));
+        ALTER TABLE ${s}.assessment_plans ADD COLUMN IF NOT EXISTS "oneTime" boolean NOT NULL DEFAULT false,
+          ADD COLUMN IF NOT EXISTS "deadlineDays" int NOT NULL DEFAULT 30 CHECK("deadlineDays" BETWEEN 1 AND 3650);
+        CREATE TABLE ${s}.business_links (
+          id uuid PRIMARY KEY, dossier_id uuid REFERENCES ${s}.product_compliance_dossiers(id),
+          problem_id uuid REFERENCES ${s}.account_problems(id), task_id uuid REFERENCES ${s}.audit_tasks(id),
+          risk_id uuid REFERENCES ${s}.risk_records(id), actor uuid NOT NULL, created timestamptz DEFAULT now(),
+          CHECK(num_nonnulls(dossier_id,problem_id)=1 AND num_nonnulls(task_id,risk_id)=1));
+        CREATE UNIQUE INDEX unique_origin ON ${s}.business_links(
+          (dossier_id IS NULL), coalesce(dossier_id,problem_id), (task_id IS NULL), coalesce(task_id,risk_id));
+      `,{transaction});
+    },
+    down: async (name,transaction)=>{
+      const s=`"${name.replace(/"/g,'""')}"`;
+      await sequelize.query(`LOCK TABLE ${s}.assessment_policy, ${s}.approval_requests, ${s}.assessment_plans,
+        ${s}.assessment_drafts, ${s}.business_links IN ACCESS EXCLUSIVE MODE`,{transaction});
+      const used=await sequelize.query(`SELECT 1 FROM ${s}.assessment_policy WHERE activated IS NOT NULL
+        UNION ALL SELECT 1 FROM ${s}.approval_requests UNION ALL SELECT 1 FROM ${s}.assessment_drafts
+        UNION ALL SELECT 1 FROM ${s}.business_links UNION ALL SELECT 1 FROM ${s}.assessment_plans
+        WHERE "oneTime" OR "deadlineDays"<>30 LIMIT 1`,{transaction,type:QueryTypes.SELECT});
+      if(used.length) throw Error('已有审批配置、计划、草稿或关联记录，无法安全回退');
+      await sequelize.query(`DROP TABLE ${s}.business_links, ${s}.assessment_drafts, ${s}.assessment_archives,
+        ${s}.approval_requests, ${s}.assessment_policy;
+        ALTER TABLE ${s}.assessment_plans DROP COLUMN "oneTime", DROP COLUMN "deadlineDays"`,{transaction});
     },
   },
 ];

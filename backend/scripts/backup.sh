@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
+export COPYFILE_DISABLE=1
 
 apply=false
 if [[ "${1:-}" == "--apply" ]]; then apply=true; fi
 
 backup_root="${BACKUP_DIR:-./backups}"
-upload_root="${UPLOAD_DIR:-./uploads}"
+# npm starts the local API in backend/. Compose supplies an absolute mount.
+backend_dir="$(cd "$(dirname "$0")/.." && pwd)"
+upload_root="${UPLOAD_DIR:-uploads}"
+[[ "$upload_root" == /* ]] || upload_root="$backend_dir/$upload_root"
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 output_file="${backup_root%/}/compliance-${timestamp}.tar.enc"
 encryption_key="${BACKUP_ENCRYPTION_KEY:-}"
@@ -29,9 +34,18 @@ if [[ ${#encryption_key} -lt 24 ]]; then
 fi
 export BACKUP_ENCRYPTION_KEY="$encryption_key"
 
+if [[ ! -d "$upload_root" || ! -r "$upload_root" || ! -x "$upload_root" ]]; then
+  echo "Missing or unreadable upload directory: $upload_root" >&2
+  exit 1
+fi
 mkdir -p "$backup_root"
+if [[ "$(cd "$backup_root" && pwd -P)/" == "$(cd "$upload_root" && pwd -P)/"* ]]; then
+  echo "BACKUP_DIR must be outside UPLOAD_DIR" >&2
+  exit 1
+fi
+partial="$(mktemp "$backup_root/.backup.XXXXXX")"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/compliance-backup.XXXXXX")"
-trap 'rm -rf "$work_dir"' EXIT
+trap 'rm -rf "$work_dir"; rm -f "$partial"' EXIT
 
 pg_dump \
   --format=custom \
@@ -43,11 +57,7 @@ pg_dump \
   --file="$work_dir/database.dump" \
   "$DB_NAME"
 
-if [[ -d "$upload_root" ]]; then
-  tar -C "$upload_root" -cf "$work_dir/uploads.tar" .
-else
-  tar -cf "$work_dir/uploads.tar" --files-from /dev/null
-fi
+tar -C "$upload_root" -cf "$work_dir/uploads.tar" .
 
 (
   cd "$work_dir"
@@ -57,7 +67,9 @@ fi
     sha256sum database.dump uploads.tar > SHA256SUMS
   fi
   tar -cf - database.dump uploads.tar SHA256SUMS
-) | openssl enc -aes-256-cbc -salt -pbkdf2 -pass env:BACKUP_ENCRYPTION_KEY -out "$output_file"
+) | openssl enc -aes-256-cbc -salt -pbkdf2 -pass env:BACKUP_ENCRYPTION_KEY -out "$partial"
+# Publish only a complete archive and never overwrite a same-second backup.
+ln "$partial" "$output_file"
 
 if command -v shasum >/dev/null 2>&1; then
   shasum -a 256 "$output_file" > "${output_file}.sha256"

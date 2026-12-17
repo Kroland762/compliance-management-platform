@@ -11,7 +11,8 @@ router.get('/', authorizeAny(
   ['risks', 'confirm'],
   ['risks', 'verify'],
 ), asyncHandler(async (req: Request, res: Response) => {
-  res.json({ success: true, data: await workItemService.list(req.user!) });
+  res.json({ success: true, data: req.query.module === 'risk'
+    ? await workItemService.riskItems(req.user!) : await workItemService.list(req.user!) });
 }));
 
 export default router;
