@@ -14,7 +14,7 @@ const base: Record<string, string> = {
 };
 export async function connect(origin: any, target: string, targetId: string) {
   if (!origin?.sourceId) return;
-  if (!window.confirm('已创建记录。确认关联来源 ' + origin.title + '？')) return;
+  if (!window.confirm(origin.title ? '已创建记录。确认关联来源 ' + origin.title + '？' : '确认关联所选记录？')) return;
   try {
     await api.post('/business-links', { ...origin, target, targetId }, headers());
   } catch (e) {
@@ -46,6 +46,8 @@ export function Links({ type, id, title }: { type: string; id: string; title?: s
   };
   return (
     <>
+      {source && can('risks','create') && can('risks','read') &&
+        <Button size="small" onClick={()=>start('/risk-management/risks/new')}>登记风险</Button>}
       <Button size="small" onClick={load}>
         业务关联
       </Button>

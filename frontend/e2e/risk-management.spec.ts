@@ -20,6 +20,15 @@ test('risk navigation, scoped dashboard, register drill-down and legacy bookmark
   const data = (await summary.json()).data;
   expect(data.trend).toHaveLength(6);
   await expect(page.getByRole('heading', { name: '风险驾驶舱' })).toBeVisible();
+  await page.getByRole("menuitem",{ name:/风险识别/ }).click();
+  await expect(page.getByRole("heading",{name:"风险识别"})).toBeVisible();
+  for(const name of ["账户审计问题","产品合规档案","评估不符合项"]){
+    const response=page.waitForResponse(r=>r.url().includes("/api/risks/identification?"));
+    await page.getByRole("tab",{ name,exact:true }).click();
+    expect((await response).ok()).toBeTruthy();
+    await expect(page.getByText("来源记录",{exact:true}).first()).toBeVisible();
+  }
+  await page.getByRole("menuitem",{ name:/风险驾驶舱/ }).click();
   const link = page.getByRole('link', { name: /风险总数/ });
   await expect(link).toContainText(String(data.counts.total));
   await expect(page.getByText('登录成功', { exact: true })).toHaveCount(0);

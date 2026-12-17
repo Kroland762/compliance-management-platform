@@ -645,6 +645,22 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
     });
   }, 30_000);
 
+  test('identification follows finding escalation and scopes linked risk lists',async()=>{
+    await runWithTenantContext({schema:tenant.schemaName,tenantId:tenant.id},async()=>{
+      const {identify}=require('../src/services/risk-identification.service');
+      const {findings,createRisk}=await createSourceFixture();
+      const source='finding',sourceId=findings[0].id;
+      expect((await identify({source,id:sourceId},requestUser)).items[0].actionable).toBe(true);
+      const risk=await createRisk([0],'识别来源测试');
+      const [item]=(await identify({source,id:sourceId},requestUser)).items;
+      expect(item.actionable).toBe(false);
+      expect(item.risks[0].id).toBe(risk.id);
+      const service=require('../src/services/risk-domain.service').default;
+      expect((await service.list({source,sourceId},requestUser)).items[0].id).toBe(risk.id);
+      const restricted={...requestUser,permissions:{...requestUser.permissions,findings:[]}};
+      await expect(service.list({source,sourceId},restricted)).rejects.toMatchObject({statusCode:403});
+    });
+  });
   test.each(['accept', 'close'])('replacing source A with B makes %s resolve only B', async (outcome) => {
     const { AuditLog, EvidenceFile, Finding, OperationType, RiskFindingLink, RiskRecord, RiskSource } = require('../src/models');
     const riskService = require('../src/services/risk-domain.service').default;
@@ -953,6 +969,41 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
       expect(new Set([...first.items, ...second.items].map(row => row.id)).size).toBe(first.pagination.total);
     });
   });
+  test('identification preserves permissions, atomic origin links, duplicate protection and deletion',async()=>{
+    await runWithTenantContext({schema:tenant.schemaName,tenantId:tenant.id},async()=>{
+      const {ProductType,Product,ProductVersion,ProductComplianceDossier,RiskRecord}=require('../src/models');
+      const {identify}=require('../src/services/risk-identification.service');
+      const risks=require('../src/services/risk-domain.service').default;
+      const createdBy=user.id,ownerDepartmentId=department.id,ownerUserId=user.id;
+      const type=await ProductType.create({code:'ORIGIN',name:'测试',createdBy});
+      const product=await Product.create({code:'ORIGIN',name:'OriginDemo',createdBy,ownerDepartmentId,ownerUserId,defaultProductTypeId:type.id});
+      const version=await ProductVersion.create({productId:product.id,version:'1.0',productTypeId:type.id,usageScope:'test',createdBy});
+      const dossier=await ProductComplianceDossier.create({productVersionId:version.id,createdBy,lifecycleStatus:'confirmed',complianceConclusion:'non_compliant',isCurrentConfirmed:true,confirmedBy:user.id,confirmedAt:new Date()});
+      const Rule=require('../src/models/account/AuditRule').default;
+      const Problem=require('../src/models/account/ProblemAccount').default;
+      const rule=await Rule.create({name:'识别测试',ruleType:'CUSTOM',severity:'HIGH',conditionLogic:{},isActive:true});
+      const problem=await Problem.create({ruleId:rule.id,taskId:require('crypto').randomUUID(),accountId:'OriginDemo',problemDescription:'test',severity:'HIGH',auditBatchId:'test'});
+      for(const [source,sourceId] of [['problem',problem.id],['dossier',dossier.id]]){
+        await expect(identify({source},requestAuditor)).rejects.toMatchObject({statusCode:403});
+        const [item]=(await identify({source,keyword:'OriginDemo',pageSize:1},requestUser)).items;
+        expect(item.id).toBe(sourceId);
+        const origin={source,sourceId,revision:item.revision};
+        const input={origin,title:'测试风险',description:'验证来源',discoverySource:source==='problem'?'internal_audit':'other',discoverySourceDetail:'跨模块识别',reviewerUserId:auditorUser.id,riskLevel:'high',ownerDepartmentId,ownerUserId,assets:[{assetId:assets[0].id}]};
+        const key='origin-'+sourceId;
+        const risk=await risks.create(input,requestUser,key);
+        expect((await risks.create(input,requestUser,key)).id).toBe(risk.id);
+        const before=await RiskRecord.count();
+        await expect(risks.create(input,requestUser,key+'-stale')).rejects.toMatchObject({statusCode:409});
+        expect(await RiskRecord.count()).toBe(before);
+        const [updated]=(await identify({source,id:sourceId},requestUser)).items;
+        expect(updated.risks[0].id).toBe(risk.id);
+        await expect(risks.create({...input,origin:{...origin,revision:updated.revision}},requestUser,key+'-duplicate')).rejects.toMatchObject({statusCode:409});
+        expect((await risks.list({source,sourceId},requestUser)).pagination.total).toBe(1);
+        await risks.remove(risk.id,requestUser);
+        expect((await risks.list({source,sourceId},requestUser)).pagination.total).toBe(0);
+      }
+    });
+  },30000);
   test('risk acceptance requires an independent decision and recurring reviews deduplicate escalation', async()=>{
     await runWithTenantContext({schema:tenant.schemaName,tenantId:tenant.id},async()=>{
       const {RiskRecord}=require('../src/models');

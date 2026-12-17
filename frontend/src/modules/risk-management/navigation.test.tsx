@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { riskMenu, riskQueues } from './navigation';
 
 it.each([
+  [['risks:read','product_dossiers:read'], ['dashboard','identification','risks'], []],
   [['risks:read'], ['dashboard', 'risks'], []],
   [['remediation_actions:read'], ['actions', 'work-items'], ['remediate']],
   [['risks:read', 'risks:confirm', 'risks:verify', 'remediation_actions:read'],

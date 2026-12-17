@@ -1,3 +1,4 @@
+import {identify} from '../services/risk-identification.service';
 import * as reviews from '../services/risk-review.service';
 import { mutation } from '../utils/workflow-mutation';
 import * as scoring from '../services/risk-scoring.service';
@@ -21,6 +22,9 @@ router.get('/summary', authorize('risks', 'read'), asyncHandler(async (req: Requ
 }));
 
 const readRisk = authorize('risks', 'read');
+router.get('/identification',readRisk,asyncHandler(async(req,res)=>{
+  res.json({success:true,data:await identify(req.query,req.user!)});
+}));
 router.get('/scoring-model', readRisk, asyncHandler(async (_req, res) => {
   res.json({ success: true, data: await scoring.currentModel() });
 }));

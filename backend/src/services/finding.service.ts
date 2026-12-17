@@ -126,6 +126,10 @@ class FindingService {
   async list(query: Record<string, unknown>, user: RequestUser) {
     const { page, pageSize } = parsePagination(query as any);
     const where: any = await objectAccessService.findingScope(user);
+    if (query.findingId) {
+      if(typeof query.findingId!=='string'||!/^([a-f0-9]{8}-)([a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(query.findingId)) throw new AppError(400,'VALIDATION_ERROR','不符合项编号无效');
+      where.id=query.findingId;
+    }
     if (query.taskId) where.taskId = query.taskId;
     if (query.status) where.status = query.status;
     if (query.severity) where.severity = query.severity;

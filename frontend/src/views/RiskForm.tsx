@@ -1,9 +1,9 @@
-import { connect,originInfo } from '../modules/workspace/Links';
+import api from '../api/client';
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, DatePicker, Form, Input, Select, Space, Spin, Typography, message } from 'antd';
+import { Alert, Button, Card, Checkbox, DatePicker, Form, Input, Select, Space, Spin, Typography, message } from 'antd';
 import dayjs from 'dayjs';
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useSearchParams, useNavigate, useParams } from 'react-router-dom';
 import { riskApi } from '../api/risks';
 import { DepartmentSelect, LookupSelect, PersonnelSelect } from '../components/lookups';
 import { RISK_DISCOVERY_SOURCE, RISK_LEVEL, TREATMENT_STRATEGY } from '../constants/status';
@@ -15,13 +15,24 @@ const sourceOptions = Object.entries(RISK_DISCOVERY_SOURCE)
   .map(([value, label]) => ({ value, label }));
 
 export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: boolean }) {
+  const [params]=useSearchParams();
+  const {id}=useParams();
+  const source=id?null:params.get('source');
+  const sourceId=id?null:params.get('sourceId');
+  return <RiskEditor key={JSON.stringify([id,source,sourceId])} assignmentOnly={assignmentOnly} source={source} sourceId={sourceId}/>;
+}
+
+function RiskEditor({assignmentOnly,source,sourceId}:{assignmentOnly:boolean;source:string|null;sourceId:string|null}){
   const { id } = useParams();
+  const linked=source!==null||sourceId!==null;
+  const [context,setContext]=useState<any>();
+  const [additional,ack]=useState(false);
   const editing = Boolean(id);
   const navigate = useNavigate();
   const [form] = Form.useForm();
   const [reviewerForm] = Form.useForm();
   const [risk, setRisk] = useState<any>();
-  const [loading, setLoading] = useState(editing);
+  const [loading, setLoading] = useState(editing||linked);
   const [saving, setSaving] = useState(false);
   const [assigning, setAssigning] = useState(false);
   const [assignmentError, setAssignmentError] = useState('');
@@ -31,6 +42,14 @@ export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: 
   const manual = !editing || risk?.creationMode === 'manual';
 
   useEffect(() => {
+    if(linked){
+      let current=true;
+      if(!sourceId||!['problem','dossier'].includes(source||'')){setLoadError('来源参数不完整，请返回来源页重新登记');setLoading(false);return;}
+      api.get('/risks/identification',{params:{source,id:sourceId}}).then(({data})=>{
+        if(current)setContext(data.items[0]);
+      }).catch(e=>{if(current)setLoadError(getApiErrorMessage(e,'来源加载失败'))}).finally(()=>{if(current)setLoading(false)});
+      return ()=>{current=false};
+    }
     if (!id) return;
     let active = true;
     setLoading(true);
@@ -52,12 +71,15 @@ export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: 
     }).catch((error) => { if (active) setLoadError(getApiErrorMessage(error, '风险加载失败')); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [id, form, reviewerForm, assignmentOnly]);
+  }, [id, form, reviewerForm, assignmentOnly,linked,source,sourceId]);
 
   const submit = async (values: any) => {
     if (assignmentOnly || saving || assigning) return;
+    if(linked&&!context)return;
+    if(context?.risks?.length&&!additional){message.warning('请先核对已关联风险');return;}
     setSaving(true);
     const payload: any = {
+      ...(context?{origin:{source,sourceId,revision:context.revision,additional}}:{}),
       title: values.title,
       description: values.description,
       riskLevel: values.riskLevel,
@@ -80,7 +102,7 @@ export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: 
         : await riskApi.create(payload, idempotencyKey.current);
       setRisk(response.data);
       message.success(editing ? '风险已更新' : '风险已创建');
-      if(!editing) await connect(originInfo(),'risk',response.data.id);
+
       navigate(`/risks/${response.data.id}`);
     } catch (error: any) {
       if (error?.error?.code === 'CONFLICT') {
@@ -114,8 +136,13 @@ export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: 
       <Typography.Paragraph type="secondary">{manual
         ? '独立风险不属于评估项目，由指定审核人负责确认与整改验证。'
         : '评估风险的来源由评估关系确定，可修改风险资料和受影响资产。'}</Typography.Paragraph>
+      {context&&<Alert style={{marginBottom:16}} type={context.risks.length?'warning':'info'} message={context.title+' · '+context.status}
+        description={<Space direction="vertical"><span>{context.detail}</span>
+        <span>保存时自动关联原始记录。请核对建议等级，避免将敏感来源内容复制到风险描述。</span>
+        {context.risks.map((r:any)=><Link key={r.id} to={'/risks/'+r.id}>{r.code} · {r.title}</Link>)}
+        {!!context.risks.length&&<Checkbox checked={additional} onChange={e=>ack(e.target.checked)}>已核对关联风险，本次登记为不同风险</Checkbox>}</Space>}/>}
       {!assignmentOnly && <Form form={form} layout="vertical" disabled={saving || assigning} onFinish={submit} initialValues={{
-        title:originInfo()?.title, discoverySourceDetail:originInfo()?.title, discoverySource: originInfo()?(originInfo()?.source==='problem'?'internal_audit':'other'):'daily_operations', riskLevel: 'medium', treatmentStrategy: 'mitigate', assets: [{}],
+        title:context?(source==='problem'?'账户审计异常风险':'产品合规风险'):undefined, discoverySourceDetail:context?(source==='problem'?'账户审计发现异常':'产品档案合规审查'):undefined, discoverySource: context?(source==='problem'?'internal_audit':'other'):'daily_operations', riskLevel: context&&Object.prototype.hasOwnProperty.call(RISK_LEVEL,context.level)?context.level:'medium', treatmentStrategy: 'mitigate', assets: [{}],
       }}>
         <Card title="基本信息" style={{ marginBottom: 16 }}>
           <Form.Item name="title" label="标题" rules={[{ required: true, whitespace: true }]}><Input maxLength={200} /></Form.Item>
@@ -127,7 +154,7 @@ export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: 
           </Space>
         </Card>
         {manual ? <Card title="发现来源" style={{ marginBottom: 16 }}>
-          <Form.Item name="discoverySource" label="发现来源" rules={[{ required: true }]}><Select options={sourceOptions} /></Form.Item>
+          <Form.Item name="discoverySource" label="发现来源" rules={[{ required: true }]}><Select disabled={linked} options={sourceOptions} /></Form.Item>
           <Form.Item name="discoverySourceDetail" label="来源说明" rules={[{ required: true, whitespace: true }]}><Input.TextArea rows={3} placeholder="说明在日常运维中如何发现该风险" /></Form.Item>
           <Form.Item name="sourceReference" label="来源引用"><Input maxLength={300} placeholder="工单号、事件号或外部引用（可选）" /></Form.Item>
         </Card> : <Card title="发现来源" style={{ marginBottom: 16 }}>

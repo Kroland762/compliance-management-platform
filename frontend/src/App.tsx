@@ -30,6 +30,7 @@ const AssessmentProjectDetail = lazy(() => import('./views/AssessmentProjectDeta
 const WorkItems = lazy(() => import('./views/WorkItems'));
 const Findings = lazy(() => import('./views/Findings'));
 import { RiskEntry } from './modules/risk-management/navigation';
+const Identification = lazy(() => import('./modules/risk-management/Identification'));
 const RiskRegister = lazy(() => import('./modules/risk-management/Register'));
 const RiskDashboard = lazy(() => import('./modules/risk-management/Dashboard'));
 const Settings = lazy(() => import('./views/Settings'));
@@ -106,6 +107,7 @@ function App() {
           <Route path="findings" element={<PrivateRoute permission={['findings', 'read']}><Findings /></PrivateRoute>} />
           <Route path="risk-management" element={<RiskEntry />} />
           <Route path="risk-management/dashboard" element={<RiskEntry><RiskDashboard /></RiskEntry>} />
+          <Route path="risk-management/identification" element={<RiskEntry><Identification /></RiskEntry>} />
           <Route path="risk-management/risks" element={<RiskEntry><RiskRegister /></RiskEntry>} />
           <Route path="risk-management/risks/new" element={<RiskEntry><RiskForm /></RiskEntry>} />
           <Route path="risk-management/actions" element={<RiskEntry><RiskRegister actions /></RiskEntry>} />

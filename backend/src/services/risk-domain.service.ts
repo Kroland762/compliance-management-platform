@@ -1,3 +1,5 @@
+import {Origin,checkOrigin,attachOrigin,linkedIds} from './risk-identification.service';
+import {sql} from './workflow-policy';
 import { latestAssessments } from './risk-scoring.service';
 import { dashboardFilters, reviewDay } from './risk-dashboard.service';
 import { Op, QueryTypes } from 'sequelize';
@@ -58,6 +60,7 @@ interface AffectedAssetInput {
 }
 
 interface CreateRiskInput {
+  origin?: Origin;
   taskId?: string | null;
   creationMode?: unknown;
   discoverySource?: RiskDiscoverySource;
@@ -264,6 +267,7 @@ class RiskDomainService {
     const { page, pageSize } = parsePagination(query as any);
     const accessWhere = await objectAccessService.riskScope(user);
     const where: any = { [Op.and]: [accessWhere, ...dashboardFilters(query)] };
+    if (query.source || query.sourceId) where[Op.and].push({id:{[Op.in]:await linkedIds(query.source,query.sourceId,user)}});
     if (query.status) where.status = query.status;
     if (query.riskLevel) where.riskLevel = query.riskLevel;
     if (query.treatmentStrategy) where.treatmentStrategy = query.treatmentStrategy;
@@ -352,6 +356,11 @@ class RiskDomainService {
     if (hasTask !== hasSources) {
       throw new AppError(400, 'VALIDATION_ERROR', '评估风险必须同时提供 taskId 和 sources，人工风险两者都不能提供');
     }
+    if (input.origin !== undefined) {
+      await checkOrigin(input.origin,user);
+      if (isEvaluation || input.discoverySource !== (input.origin.source==='problem'?'internal_audit':'other'))
+        throw new AppError(400,'VALIDATION_ERROR','登记来源与业务记录不一致');
+    }
     if (isEvaluation) {
       if (input.discoverySource && input.discoverySource !== RiskDiscoverySource.COMPLIANCE_ASSESSMENT) {
         throw new AppError(400, 'VALIDATION_ERROR', '评估风险不能混用人工发现来源');
@@ -414,6 +423,7 @@ class RiskDomainService {
           dueDate: input.dueDate || null,
           status: RiskLifecycleStatus.PENDING_CONFIRMATION,
         }, { transaction });
+        if(input.origin) await attachOrigin(input.origin,created.id,user,transaction);
         if (isEvaluation) {
           await this.synchronizeSources(created, input.sources!, user, transaction);
         }
@@ -429,7 +439,7 @@ class RiskDomainService {
           operationType: OperationType.CREATE,
           resourceType: 'risk',
           resourceId: created.id,
-          operationDetails: `创建风险 ${created.code}`,
+          operationDetails: `创建风险 ${created.code}` + (input.origin ? ` 关联 ${input.origin.source} ${input.origin.sourceId}` : ""),
           success: true,
           departmentId: created.ownerDepartmentId,
         }, transaction);
@@ -958,6 +968,7 @@ class RiskDomainService {
         order: [['id', 'ASC']], transaction, lock: transaction.LOCK.UPDATE,
       });
       const sources = await RiskSource.findAll({ where: { riskId: id }, transaction });
+      const origins=await sql('DELETE FROM #.business_links WHERE risk_id=$1 RETURNING dossier_id,problem_id',[id],transaction);
       const sourceSummary = risk.creationMode === RiskCreationMode.MANUAL
         ? { discoverySource: risk.discoverySource, detail: risk.discoverySourceDetail, reference: risk.sourceReference }
         : { taskId: risk.taskId, evaluationIds: sources.map((source) => source.controlEvaluationId) };
@@ -976,7 +987,7 @@ class RiskDomainService {
         resourceType: 'risk',
         resourceId: id,
         operationDetails: `删除待确认风险 ${risk.code}`,
-        relatedResourceIds: { sourceSummary },
+        relatedResourceIds: { sourceSummary, origins },
         success: true,
         departmentId: risk.ownerDepartmentId,
       }, transaction);

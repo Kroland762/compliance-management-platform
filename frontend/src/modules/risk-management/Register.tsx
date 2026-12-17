@@ -38,7 +38,7 @@ export default function Register({ actions = false }: { actions?: boolean }) {
     let current = true;
     const keys = actions ? ['status', 'overdue', 'ownerDepartmentId', 'ownerUserId'] :
       ['status', 'overdue', 'ownerDepartmentId', 'riskLevel', 'discoverySource', 'creationMode', 'treatmentStrategy',
-        'metric', 'month', 'event', 'taskId', 'dateFrom', 'dateTo', 'mine', 'keyword'];
+        'source','sourceId','metric', 'month', 'event', 'taskId', 'dateFrom', 'dateTo', 'mine', 'keyword'];
     const query = Object.fromEntries([...params].filter(([key]) => keys.includes(key)));
     setLoading(true);
     setError('');
@@ -69,6 +69,7 @@ export default function Register({ actions = false }: { actions?: boolean }) {
       <Typography.Title level={3} style={{ margin: 0 }}>{location.state?.legacy && !actions ? '风险与整改' : title}</Typography.Title>
       {!actions && can('risks', 'create') && <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/risk-management/risks/new')}>新增风险</Button>}
     </Space>
+    {!actions && get('sourceId') && <Tag closable onClose={()=>applyFilters({source:undefined,sourceId:undefined})}>关联来源 · {get('source')==='finding'?'评估不符合项':get('source')==='problem'?'账户问题':'产品档案'} · {get('sourceId')?.slice(0,8)}</Tag>}
     <Space wrap style={{ marginBottom: 16 }}>
       {actions ? <Select allowClear placeholder="状态" style={{ width: 140 }} value={get('status')}
         options={Object.entries(actionStatus).map(([value, label]) => ({ value, label }))} onChange={status => applyFilters({ status })} /> : <>

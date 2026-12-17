@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, DatePicker, Form, Input, message, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import apiClient from '../api/client';
 import { getApiErrorMessage } from '../utils/error';
 import { useAuthStore } from '../store/auth';
 import { RISK_LEVEL } from '../constants/status';
 import { DepartmentSelect, PersonnelSelect } from '../components/lookups';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate,useSearchParams } from 'react-router-dom';
 
 const statusMap: Record<string, { text: string; color: string }> = {
   open: { text: '待处置', color: 'orange' }, remediating: { text: '整改中', color: 'blue' },
@@ -15,6 +15,8 @@ const statusMap: Record<string, { text: string; color: string }> = {
 
 export default function Findings({ taskId }: { taskId?: string }) {
   const navigate = useNavigate();
+  const [query]=useSearchParams();
+  const findingId=taskId?undefined:query.get('findingId')||undefined;
   const can = useAuthStore((state) => state.hasPermission);
   const [items, setItems] = useState<any[]>([]);
   const [selected, setSelected] = useState<React.Key[]>([]);
@@ -22,13 +24,19 @@ export default function Findings({ taskId }: { taskId?: string }) {
   const [riskOpen, setRiskOpen] = useState(false);
   const [remediationForm] = Form.useForm();
   const [riskForm] = Form.useForm();
+  const loadVersion=useRef(0);
   const load = async () => {
-    const response: any = await apiClient.get('/findings', { params: { pageSize: 100, taskId } });
+    const version=++loadVersion.current;
+    const response: any = await apiClient.get('/findings', { params: { pageSize: 100, taskId, findingId } });
+    if(version!==loadVersion.current)return;
+    if(findingId)setSelected(response.data.items.filter((r:any)=>r.disposition==='pending'&&r.id===findingId).map((r:any)=>r.id));
     setItems(response.data?.items || []);
   };
   useEffect(() => {
-    void load();
-  }, [taskId]);
+    setSelected([]);setItems([]);setRiskOpen(false);setRemediating(undefined);
+    void load().catch(e=>message.error(getApiErrorMessage(e,'不符合项加载失败')));
+    return ()=>{loadVersion.current++};
+  }, [taskId,findingId]);
 
   const createRemediation = async (values: any) => {
     try {
@@ -73,10 +81,11 @@ export default function Findings({ taskId }: { taskId?: string }) {
       <Space style={{ width: '100%', justifyContent: 'flex-end', margin: taskId ? '0 0 12px' : '20px 0 12px' }}>
         {can('findings', 'escalate') && <Button type="primary" disabled={!selected.length} onClick={() => {
           const first = items.find((item) => item.id === selected[0]);
-          riskForm.setFieldsValue({ ownerDepartmentId: first?.ownerDepartmentId, ownerUserId: first?.ownerUserId, treatmentStrategy: 'mitigate', riskLevel: first?.severity });
+          riskForm.setFieldsValue({title: selected.length===1?first?.title:undefined,description:selected.length===1?first?.description:undefined, ownerDepartmentId: first?.ownerDepartmentId, ownerUserId: first?.ownerUserId, treatmentStrategy: 'mitigate', riskLevel: first?.severity });
           setRiskOpen(true);
         }}>升级为风险（{selected.length}）</Button>}
       </Space>
+      {findingId&&<Button type="link" onClick={()=>navigate('/findings')}>查看全部不符合项</Button>}
       <Table rowKey="id" dataSource={items} rowSelection={can('findings', 'escalate') ? {
         selectedRowKeys: selected, onChange: setSelected,
         getCheckboxProps: (item: any) => ({ disabled: item.disposition !== 'pending' }),

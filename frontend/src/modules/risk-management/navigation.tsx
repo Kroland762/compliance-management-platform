@@ -13,9 +13,15 @@ export function riskQueues(can: Can) {
   ];
 }
 
+export function identificationSources(can:Can) {
+ if(!can('risks','read'))return [];
+ return [...(can('findings','read')?['finding']:[]),...(can('product_dossiers','read')?['dossier']:[]),...(can('problems','read')?['problem']:[])];
+}
+
 export function riskMenu(can: Can) {
   const items = [
     { key: base + '/dashboard', icon: <DashboardOutlined />, label: '风险驾驶舱', visible: can('risks', 'read') },
+    { key: base + '/identification', icon:<FormOutlined/>, label:'风险识别', visible:identificationSources(can).length>0 },
     { key: base + '/risks', icon: <WarningOutlined />, label: '风险台账', visible: can('risks', 'read') },
     { key: base + '/risks/new', icon: <PlusOutlined />, label: '新增风险', visible: can('risks', 'create') },
     { key: base + '/actions', icon: <ToolOutlined />, label: '整改行动', visible: can('remediation_actions', 'read') },
