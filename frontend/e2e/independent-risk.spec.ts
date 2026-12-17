@@ -18,7 +18,8 @@ async function selectLookup(page: Page, label: string, query: string, option: st
   await combobox.scrollIntoViewIfNeeded();
   await combobox.locator('xpath=ancestor::div[contains(@class, "ant-select-selector")]').click();
   await combobox.fill(query);
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option', { hasText: option }).first().click();
+  await expect(page.locator('.ant-select-dropdown:visible .ant-select-item-option-active:visible').filter({hasText:option}).first()).toBeVisible();
+  await combobox.press('Enter');
 }
 
 async function adminTenantAuth(page: Page, tenantSlug: string) {
@@ -158,7 +159,7 @@ test('独立风险从日常运维发现到整改验证和关闭的真实 UI 闭�
   const assetLookup = page.getByRole('combobox', { name: '受影响资产' });
   await assetLookup.click();
   await assetLookup.fill(assetName);
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option', { hasText: assetName }).click();
+  await page.locator('.ant-select-dropdown:visible:not(.ant-select-dropdown-hidden) .ant-select-item-option:visible', { hasText: assetName }).click();
   await page.getByRole('button', { name: '创建风险' }).click();
   await expect(page).toHaveURL(/\/risks\/[0-9a-f-]+$/);
   const riskId = page.url().split('/').pop()!;
@@ -170,7 +171,7 @@ test('独立风险从日常运维发现到整改验证和关闭的真实 UI 闭�
   // Create a reviewer with risks.verify but without remediation_actions.verify.
   // This exercises the same role/permission contract as the verification API.
   const reviewerPermissions = {
-    risks: ['read', 'assign', 'confirm', 'verify', 'close'], remediation_actions: ['read'],
+    risks: ['read', 'assign', 'confirm', 'verify', 'close', 'accept'], remediation_actions: ['read'],
     dashboard: ['read'], notifications: ['read', 'update'],
   };
   const reviewerRoleResponse = await page.request.post(`${apiBase}/api/roles`, {
@@ -290,6 +291,27 @@ test('独立风险从日常运维发现到整改验证和关闭的真实 UI 闭�
   await assessment.getByRole('button', { name: '保存评估' }).click();
   await page.getByText('历史评估（1）').click();
   await expect(page.getByText('权限收敛后按月复核')).toBeVisible();
+  await page.getByRole('button',{name:'接受风险',exact:true}).click();
+  const apply=page.getByRole('dialog',{name:'提交审批'});
+  await apply.locator('.ant-select-selector').click();
+  await page.locator('.ant-select-item-option:visible',{hasText:reviewerName}).click();
+  const date=apply.locator('.ant-picker input');
+  await date.fill('2099-01-05');
+  await date.press('Enter');
+  await apply.locator('textarea').fill('复核权限和补偿措施');
+  await apply.getByText('确认操作').click();
+  await expect(page.getByText('撤回申请')).toBeVisible();
+  await auditorPage.goto('/risk-management/work-items?group=riskReviews');
+  await auditorPage.getByRole('link',{name:new RegExp(riskTitle)}).click();
+  await auditorPage.getByText('批准接受',{exact:true}).click();
+  await auditorPage.getByText('确认操作').click();
+  await expect(auditorPage.getByText('复评并申请续期')).toBeVisible();
+  await page.reload();
+  await page.getByText('转回处置',{exact:true}).click();
+  const reopen=page.getByRole('dialog',{name:'转回处置'});
+  await reopen.locator('textarea').fill('复评需要继续整改');
+  await reopen.getByText('确认操作').click();
+  await expect(page.getByText('已转回处置')).toBeVisible();
   await page.getByRole('button', { name: '创建整改行动' }).click();
   const actionDialog = page.getByRole('dialog', { name: '创建整改行动' });
   await expect(actionDialog).toBeVisible();

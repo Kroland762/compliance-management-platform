@@ -953,6 +953,42 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
       expect(new Set([...first.items, ...second.items].map(row => row.id)).size).toBe(first.pagination.total);
     });
   });
+  test('risk acceptance requires an independent decision and recurring reviews deduplicate escalation', async()=>{
+    await runWithTenantContext({schema:tenant.schemaName,tenantId:tenant.id},async()=>{
+      const {RiskRecord}=require('../src/models');
+      const review=require('../src/services/risk-review.service');
+      const {sql}=require('../src/services/workflow-policy');
+      const reviewer={...requestAuditor,...await require('../src/services/member-context.service').default.resolve(auditorUser.id)};
+      const risk=await RiskRecord.create({code:'REVIEW-1',discoverySourceDetail:'测试',creationMode:'manual',discoverySource:'daily_operations',createdBy:user.id,ownerUserId:user.id,reviewerUserId:auditorUser.id,ownerDepartmentId:department.id,title:'复评',description:'复评',riskLevel:'high',status:'open'});
+      const act=(u,body,v=risk.lockVersion)=>sequelize.transaction(tx=>review.change(risk.id,u,v,body,tx));
+      const apply={action:'apply',reason:'有补偿措施',reviewer:auditorUser.id,reviewDueDate:'2099-01-10'};
+      await expect(act(requestUser,{...apply,reviewer:user.id})).rejects.toMatchObject({statusCode:403});
+      await expect(act(requestUser,{...apply,reviewDueDate:'2099-02-30'})).rejects.toMatchObject({statusCode:400});
+      const first=await act(requestUser,apply);
+      await risk.reload();
+      expect(risk.status).toBe('open');
+      expect((await review.queue(reviewer,{})).items.some(i=>i.id===risk.id&&i.stage==='待我审批')).toBe(true);
+      await expect(act(requestUser,{action:'approved',requestId:first.id})).rejects.toMatchObject({statusCode:403});
+      await act(reviewer,{action:'rejected',requestId:first.id,reason:'补充依据'});
+      await risk.reload();
+      const second=await act(requestUser,apply);
+      await risk.reload();
+      await act(reviewer,{action:'approved',requestId:second.id});
+      await expect(act(reviewer,{action:'approved',requestId:second.id})).rejects.toMatchObject({statusCode:409});
+      await risk.reload();
+      expect(risk.status).toBe('accepted');
+      for(const day of ['03','10','11','12'])await review.remind(risk.id,'2099-01-'+day);
+      expect(await sql('SELECT * FROM #.risk_review_notices WHERE risk_id=$1',[risk.id])).toHaveLength(4);
+      const renewal=await act(requestUser,{...apply,reviewDueDate:'2099-02-10'});
+      await risk.reload();
+      await act(reviewer,{action:'approved',requestId:renewal.id});
+      await risk.reload();
+      expect(risk.reviewDueDate).toBe('2099-02-10');
+      await act(requestUser,{action:'reopened',reason:'风险增加'});
+      expect((await risk.reload()).status).toBe('open');
+      expect((await review.history(risk.id,requestUser)).items).toHaveLength(4);
+    });
+  },30000);
   test('independent approvals enforce publication, freeze reports and verify archived downloads',async()=>{
     const express=require('express');
     const supertest=require('supertest');

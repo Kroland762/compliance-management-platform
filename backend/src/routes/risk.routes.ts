@@ -1,3 +1,5 @@
+import * as reviews from '../services/risk-review.service';
+import { mutation } from '../utils/workflow-mutation';
 import * as scoring from '../services/risk-scoring.service';
 import { riskSummary } from '../services/risk-dashboard.service';
 import { Router, Request, Response } from 'express';
@@ -32,6 +34,15 @@ router.post('/:id/assessments', readRisk, authorize('risks', 'update'), asyncHan
   res.status(201).json({ success: true, data: await scoring.assess(req.params.id, req.body, req.user!, parseExpectedLockVersion(req)) });
 }));
 
+const acceptRisk = authorize('risks','accept');
+router.get('/reviews', readRisk, acceptRisk, asyncHandler(async(req,res)=>{
+ res.json({success:true,data:await reviews.queue(req.user!,req.query)});
+}));
+router.get('/:id/reviews',readRisk,acceptRisk,asyncHandler(async(req,res)=>{
+ res.json({success:true,data:await reviews.history(req.params.id,req.user!)});
+}));
+router.post('/:id/accept',readRisk,acceptRisk,mutation('risk.accept',async(req,tx)=>
+ reviews.change(req.params.id,req.user!,parseExpectedLockVersion(req),req.body,tx)));
 router.get('/:id', authorize('risks', 'read'), asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, data: await riskDomainService.detail(req.params.id, req.user!) });
 }));
@@ -93,19 +104,6 @@ router.post('/:id/confirm', authorize('risks', 'confirm'), asyncHandler(async (r
   res.json({
     success: true,
     data: await riskDomainService.confirm(req.params.id, req.user!, parseExpectedLockVersion(req)),
-  });
-}));
-
-router.post('/:id/accept', authorize('risks', 'accept'), asyncHandler(async (req: Request, res: Response) => {
-  res.json({
-    success: true,
-    data: await riskDomainService.accept(
-      req.params.id,
-      req.body.reason,
-      req.body.reviewDueDate,
-      req.user!,
-      parseExpectedLockVersion(req),
-    ),
   });
 }));
 

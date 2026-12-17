@@ -7,6 +7,8 @@ import access from './object-access.service';
 type User = NonNullable<Express.Request['user']>;
 const active = { status: { [Op.ne]: RiskLifecycleStatus.CANCELLED } };
 const openStatuses = [RiskLifecycleStatus.OPEN, RiskLifecycleStatus.REMEDIATING, RiskLifecycleStatus.PENDING_VERIFICATION];
+export const reviewDay = () => new Intl.DateTimeFormat('sv-SE',{timeZone:config.businessTimeZone}).format(new Date());
+const expired = () => ({status:RiskLifecycleStatus.ACCEPTED,reviewDueDate:{[Op.lt]:reviewDay()}});
 const monthKey = (field: string) => fn('to_char', fn('timezone', config.businessTimeZone, col(field)), 'YYYY-MM');
 
 export function dashboardFilters(query: Record<string, unknown>): WhereOptions[] {
@@ -14,7 +16,7 @@ export function dashboardFilters(query: Record<string, unknown>): WhereOptions[]
   if (query.metric) {
     if (query.metric === 'active') clauses.push(active);
     else if (query.metric === 'severe') clauses.push(active, { riskLevel: { [Op.in]: ['high', 'critical'] } });
-    else if (query.metric === 'unresolved') clauses.push({ status: { [Op.in]: openStatuses } });
+    else if (query.metric === 'unresolved') clauses.push({[Op.or]:[{status:{[Op.in]:openStatuses}},expired()]});
     else throw new AppError(400, 'VALIDATION_ERROR', '无效的风险指标');
   }
   if (query.month || query.event) {
@@ -52,11 +54,12 @@ export async function riskSummary(user: User) {
       .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
   }
   const actionScope = user.permissions.remediation_actions?.includes('read') ? await access.remediationScope(user) : null;
-  const [levels, sources, departments, statuses, created, closed, overdue, verification] = await Promise.all([
+  const [levels, sources, departments, statuses, created, closed, overdue, verification, expiredCount] = await Promise.all([
     grouped('riskLevel'), grouped('discoverySource'), grouped('ownerDepartmentId'), grouped('status'),
     grouped('identifiedAt', true), grouped('closedAt', true),
     actionScope ? RemediationAction.count({ where: { [Op.and]: [actionScope, overdueAction()] } }) : null,
     actionScope ? RemediationAction.count({ where: { [Op.and]: [actionScope, { status: RemediationActionStatus.PENDING_VERIFICATION }] } }) : null,
+    RiskRecord.count({where:{[Op.and]:[scope,expired()]}}),
   ]);
   const names = new Map((departments.length ? await Department.findAll({
     where: { id: { [Op.in]: departments.map(d => d.key) } }, attributes: ['id', 'name'],
@@ -65,7 +68,7 @@ export async function riskSummary(user: User) {
     counts: {
       total: levels.reduce((n, row) => n + row.count, 0),
       severe: levels.filter(r => ['critical', 'high'].includes(r.key)).reduce((n, row) => n + row.count, 0),
-      unresolved: statuses.filter(r => openStatuses.some(s => s === r.key)).reduce((n, row) => n + row.count, 0),
+      unresolved: expiredCount + statuses.filter(r => openStatuses.some(s => s === r.key)).reduce((n, row) => n + row.count, 0),
       confirmation: statuses.find(r => r.key === RiskLifecycleStatus.PENDING_CONFIRMATION)?.count ?? 0,
       overdue, verification,
     },

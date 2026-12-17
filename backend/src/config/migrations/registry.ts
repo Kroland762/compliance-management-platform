@@ -2462,6 +2462,37 @@ const migrations: Migration[] = [
         ALTER TABLE ${s}.assessment_plans DROP COLUMN "oneTime", DROP COLUMN "deadlineDays"`,{transaction});
     },
   },
+  {
+    id:'032_risk_acceptance_reviews',scope:'tenant',
+    description:'Independent risk acceptance and recurring review history',
+    checksumSource:'risk-review-v2:requests:reminder-milestones:restore-schedules',
+    up:async(name,transaction)=>{
+      const s='"'+name.replace(/"/g,'""')+'"';
+      await sequelize.query(`
+        CREATE TABLE ${s}.risk_reviews (
+          id uuid PRIMARY KEY, risk_id uuid NOT NULL REFERENCES ${s}.risk_records(id),
+          applicant uuid NOT NULL, reviewer uuid, reason text NOT NULL, due date,
+          version int NOT NULL, state text NOT NULL CHECK(state IN ('pending','approved','rejected','withdrawn','expired','reopened')),
+          comment text, created timestamptz NOT NULL DEFAULT clock_timestamp(), decided timestamptz,
+          CHECK(applicant<>reviewer));
+        CREATE UNIQUE INDEX risk_pending ON ${s}.risk_reviews(risk_id) WHERE state='pending';
+        CREATE INDEX risk_history ON ${s}.risk_reviews(risk_id,created DESC);
+        CREATE TABLE ${s}.risk_review_notices (
+          risk_id uuid REFERENCES ${s}.risk_records(id), cycle timestamptz, stage text,
+          recipient uuid, PRIMARY KEY(risk_id,cycle,stage,recipient));
+        UPDATE public.task_schedules SET enabled=true, "consecutiveFailures"=0
+        WHERE "tenantSchema"=${sequelize.escape(name)} AND "resourceType"='risk_review'
+          AND "resourceId" IN (SELECT id FROM ${s}.risk_records WHERE status='accepted' AND "reviewDueDate" IS NOT NULL);
+      `,{transaction});
+    },
+    down:async(name,transaction)=>{
+      const s='"'+name.replace(/"/g,'""')+'"';
+      await sequelize.query(`LOCK TABLE ${s}.risk_reviews,${s}.risk_review_notices IN ACCESS EXCLUSIVE MODE`,{transaction});
+      const rows=await sequelize.query(`SELECT 1 FROM ${s}.risk_reviews UNION ALL SELECT 1 FROM ${s}.risk_review_notices LIMIT 1`,{transaction,type:QueryTypes.SELECT});
+      if(rows.length)throw Error('已有风险审批或提醒记录，无法安全回退');
+      await sequelize.query(`DROP TABLE ${s}.risk_review_notices,${s}.risk_reviews`,{transaction});
+    },
+  },
 ];
 
 export function migrationChecksum(migration: Migration): string {

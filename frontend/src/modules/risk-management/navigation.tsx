@@ -19,7 +19,7 @@ export function riskMenu(can: Can) {
     { key: base + '/risks', icon: <WarningOutlined />, label: '风险台账', visible: can('risks', 'read') },
     { key: base + '/risks/new', icon: <PlusOutlined />, label: '新增风险', visible: can('risks', 'create') },
     { key: base + '/actions', icon: <ToolOutlined />, label: '整改行动', visible: can('remediation_actions', 'read') },
-    { key: base + '/work-items', icon: <FormOutlined />, label: '我的风险待办', visible: riskQueues(can).length > 0 },
+    { key: base + '/work-items', icon: <FormOutlined />, label: '我的风险待办', visible: riskQueues(can).length > 0 || (can('risks','read') && can('risks','accept')) },
   ];
   return items.filter(item => item.visible).map(({ key, icon, label }) => ({ key, icon, label }));
 }

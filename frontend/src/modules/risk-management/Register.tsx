@@ -108,7 +108,7 @@ export default function Register({ actions = false }: { actions?: boolean }) {
       } },
       { title: '责任部门', width: 150, render: (_: any, item: any) => item.ownerDepartment?.name || '—' },
       { title: '负责人', width: 120, render: (_: any, item: any) => item.owner?.displayName || '—' },
-      { title: '状态', dataIndex: 'status', width: 120, render: (value: string) => <Tag color={RISK_STATUS[value]?.color}>{RISK_STATUS[value]?.text || value}</Tag> },
+      { title: '状态', dataIndex: 'status', width: 120, render: (value: string,item:any) => item.acceptanceExpired ? <Tag color="red">接受已到期</Tag> : <Tag color={RISK_STATUS[value]?.color}>{RISK_STATUS[value]?.text || value}</Tag> },
       { title: '期限', dataIndex: 'dueDate', width: 120, render: (value: string) => value || '—' },
         ]} />}
   </div>;

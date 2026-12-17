@@ -118,7 +118,7 @@ export default function MainLayout() {
   const workspace = [
 
     ...(can('dashboard','read') ? [{key:'/dashboard',label:'综合概览',icon:<DashboardOutlined/>}] : []),
-    ...(canOpenWorkItems(can) || can('product_dossiers','review') || can('tasks','approve_report') || can('tasks','approve_publish') || can('assessment_plans','approve') ? [{key:'/work-items',label:'我的待办',icon:<FormOutlined/>}] : []),
+    ...(canOpenWorkItems(can) || (can('risks','read') && can('risks','accept')) || can('product_dossiers','review') || can('tasks','approve_report') || can('tasks','approve_publish') || can('assessment_plans','approve') ? [{key:'/work-items',label:'我的待办',icon:<FormOutlined/>}] : []),
     ...(can('tasks','approve_report') || can('tasks','approve_publish') || can('assessment_plans','approve') ? [{key:'/workspace/approvals',label:'待我审批',icon:<AuditOutlined/>}] : []),
     ...(can('tasks','publish') || can('tasks','update') || can('assessment_plans','update') ? [{key:'/workspace/applications',label:'我的申请',icon:<FileTextOutlined/>}] : []),
     ...(can('notifications','read') ? [{key:'/workspace/notifications',label:'消息通知',icon:<BellOutlined/>}] : []),
@@ -197,6 +197,7 @@ export default function MainLayout() {
 
   const riskItems = riskMenu(can);
   const notificationTarget = (type: string) => {
+    if(type==='risk_review_due' && can('risks','read') && can('risks','accept')) return '/risk-management/work-items?group=riskReviews';
     if(type.startsWith('approval_')) return type==='approval_pending'?'/workspace/approvals':'/workspace/applications';
     const queue = ({ risk_pending_confirmation: 'riskConfirm', remediation_submitted: 'verify',
       remediation_assigned: 'remediate', remediation_rejected: 'remediate' } as Record<string, string>)[type];
@@ -363,7 +364,7 @@ export default function MainLayout() {
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                             <Tag color={item.notificationType.includes('rejected') || item.notificationType === 'task_returned' ? 'red' : item.notificationType.includes('pending') || item.notificationType.includes('submitted') ? 'orange' : item.notificationType.includes('assigned') ? 'blue' : 'green'}
                               style={{ fontSize: 11, lineHeight: '18px' }}>
-                              {{ task_assigned: '任务分配', task_returned: '退回', task_submitted: '任务提交', risk_assigned: '风险分配', risk_pending_confirmation: '风险待确认', risk_review_due: '复查到期', remediation_assigned: '整改分配', remediation_submitted: '整改待验证', remediation_approved: '验证通过', remediation_rejected: '验证驳回' }[item.notificationType as string] || '通知'}
+                              {{ task_assigned: '任务分配', task_returned: '退回', task_submitted: '任务提交', risk_assigned: '风险分配', risk_pending_confirmation: '风险待确认', risk_review_due: '风险审批与复评', remediation_assigned: '整改分配', remediation_submitted: '整改待验证', remediation_approved: '验证通过', remediation_rejected: '验证驳回' }[item.notificationType as string] || '通知'}
                             </Tag>
                             <Text strong style={{ fontSize: 13 }}>{item.title}</Text>
                             {!item.isRead && (

@@ -87,7 +87,9 @@ export default function Inbox() {
             title: '操作',
             render: (_, n: any) => (
               <Space>
-                {n.notificationType.startsWith('approval_') ? (
+                {n.notificationType==='risk_review_due' && can('risks','read') && can('risks','accept') ? (
+                  <Link to="/risk-management/work-items?group=riskReviews">风险审批与复评</Link>
+                ) : n.notificationType.startsWith('approval_') ? (
                   <Link
                     to={
                       n.notificationType === 'approval_pending'

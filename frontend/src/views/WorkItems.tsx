@@ -1,3 +1,4 @@
+import {ReviewQueue as RiskReviewQueue} from '../modules/risk-management/Reviews';
 import { riskQueues } from '../modules/risk-management/navigation';
 import { useAuthStore } from '../store/auth';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -21,11 +22,13 @@ type QueueProps = { riskOnly?: boolean; assessmentOnly?: boolean };
 export default function WorkItems(props: QueueProps) {
   const can = useAuthStore(s => s.hasPermission);
   const [params, setParams] = useSearchParams();
-  if (props.riskOnly || props.assessmentOnly) return <Queues {...props} />;
-  const approvals = can('tasks','approve_publish') || can('tasks','approve_report') || can('assessment_plans','approve');
-  const reviews = can('product_dossiers','review');
+  if (props.assessmentOnly) return <Queues {...props} />;
+  const approvals = !props.riskOnly && (can('tasks','approve_publish') || can('tasks','approve_report') || can('assessment_plans','approve'));
+  const reviews = !props.riskOnly && can('product_dossiers','review');
+  const riskReview = can('risks','read') && can('risks','accept');
   const items = [
-    ...(canOpenWorkItems(can) || (!reviews && !approvals) ? [{ key:'tasks', label:'评估与风险', children:<Queues /> }] : []),
+    ...((props.riskOnly ? riskQueues(can).length>0 : canOpenWorkItems(can)) || (!reviews && !approvals && !riskReview) ? [{ key:'tasks', label:props.riskOnly?'风险与整改':'评估与风险', children:<Queues {...props}/> }] : []),
+    ...(riskReview ? [{key:'riskReviews',label:'风险审批与复评',children:<RiskReviewQueue/>}] : []),
     ...(approvals ? [{ key:'approvals', label:'待我审批', children:<Requests /> }] : []),
     ...(reviews ? [{ key:'reviews', label:'产品合规待复核', children:<ReviewQueue /> }] : []),
   ];
@@ -33,7 +36,7 @@ export default function WorkItems(props: QueueProps) {
   const active = items.find(i => i.key === params.get('group')) || items[0];
   return <Tabs activeKey={active.key} items={items} destroyInactiveTabPane onChange={key => {
     const next = new URLSearchParams(params);
-    next.set('group',key);
+    next.set('group',key);next.delete('page');next.delete('q');
     setParams(next);
   }} />;
 }

@@ -1,6 +1,6 @@
-import { Router, Request, Response } from 'express';
+import { Router } from 'express';
 import { randomUUID } from 'crypto';
-import { Transaction } from 'sequelize';
+import { mutation } from '../utils/workflow-mutation';
 import { asyncHandler } from '../utils/http';
 import { authorize } from '../middlewares/auth';
 import { encrypt, decrypt } from '../utils/crypto';
@@ -9,7 +9,6 @@ import { pagination, parsePagination } from '../utils/pagination';
 import { Actor, fail, sql, record, governed } from '../services/workflow-policy';
 import { archive, checkReport, digest, snapshot } from '../services/assessment-archive';
 import { fileStorage } from '../services/file-storage.service';
-import idem from '../services/idempotency.service';
 import members from '../services/member-context.service';
 import access from '../services/object-access.service';
 import scope from '../services/assessment-scope.service';
@@ -80,28 +79,6 @@ async function readiness() {
     result[kind] = reviewers.filter((r) => submitters.some((s) => s.id !== r.id)).length;
   }
   return result;
-}
-export function mutation(
-  name: string,
-  run: (req: Request, tx: Transaction, files: string[]) => Promise<Record<string, unknown>>,
-) {
-  return asyncHandler(async (req: Request, res: Response) => {
-    const staged: string[] = [];
-    let result;
-    try {
-      result = await idem.execute(
-        name,
-        idem.requireKey(req.header('Idempotency-Key')),
-        req.user!.userId,
-        { params: req.params, body: req.body, version: req.header('If-Match') },
-        (tx) => run(req, tx, staged),
-      );
-    } catch (e) {
-      await Promise.allSettled(staged.map((key) => fileStorage.delete(key)));
-      throw e;
-    }
-    res.json({ success: true, data: result.value });
-  });
 }
 router.get(
   '/assessment-drafts/:id',

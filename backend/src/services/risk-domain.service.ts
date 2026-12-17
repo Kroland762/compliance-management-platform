@@ -1,5 +1,5 @@
 import { latestAssessments } from './risk-scoring.service';
-import { dashboardFilters } from './risk-dashboard.service';
+import { dashboardFilters, reviewDay } from './risk-dashboard.service';
 import { Op, QueryTypes } from 'sequelize';
 import sequelize from '../config/database';
 import { getTenantStore } from '../middlewares/tenant';
@@ -146,6 +146,7 @@ class RiskDomainService {
   private attachActors(row: RiskRecord, maps: Awaited<ReturnType<RiskDomainService['actorMap']>>) {
     return {
       ...row.toJSON(),
+      acceptanceExpired:row.status===RiskLifecycleStatus.ACCEPTED && !!row.reviewDueDate && String(row.reviewDueDate)<reviewDay(),
       ownerDepartment: { id: row.ownerDepartmentId, name: maps.departments.get(row.ownerDepartmentId) || '未知部门' },
       owner: { id: row.ownerUserId, displayName: maps.members.get(row.ownerUserId) || '未知成员' },
       reviewer: row.reviewerUserId
@@ -840,16 +841,17 @@ class RiskDomainService {
     reviewDueDate: Date,
     user: RequestUser,
     expectedLockVersion: number,
+    tx?: import("sequelize").Transaction,
   ) {
     await objectAccessService.riskOrNotFound(id, user, 'accept');
     if (!reason?.trim() || !reviewDueDate) {
       throw new AppError(400, 'VALIDATION_ERROR', '接受原因和复查日期必填');
     }
-    const risk = await sequelize.transaction(async (transaction) => {
+    const apply = async (transaction: import("sequelize").Transaction) => {
       const risk = await RiskRecord.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
       if (!risk) throw new AppError(404, 'NOT_FOUND', '风险记录不存在');
       assertLockVersion(risk.lockVersion, expectedLockVersion);
-      if (![RiskLifecycleStatus.OPEN, RiskLifecycleStatus.REMEDIATING].includes(risk.status)) {
+      if (![RiskLifecycleStatus.OPEN, RiskLifecycleStatus.REMEDIATING, RiskLifecycleStatus.ACCEPTED].includes(risk.status)) {
         throw new AppError(409, 'CONFLICT', '当前风险状态不能接受');
       }
       await risk.update({
@@ -872,41 +874,17 @@ class RiskDomainService {
         success: true,
         departmentId: risk.ownerDepartmentId,
       }, transaction);
+      const scheduler = (await import('./account/cronScheduler.service')).default;
+      await scheduler.registerResourceJob('risk_review', risk.id, '0 9 * * *',transaction);
       return risk;
-    });
-    const scheduler = (await import('./account/cronScheduler.service')).default;
-    await scheduler.registerResourceJob('risk_review', risk.id, '0 9 * * *');
-    return risk;
+    };
+    return tx ? apply(tx) : sequelize.transaction(apply);
   }
 
-  async sendAcceptedRiskReviewReminder(id: string): Promise<{ disableSchedule: boolean }> {
-    const risk = await RiskRecord.findByPk(id);
-    if (!risk || risk.status !== RiskLifecycleStatus.ACCEPTED || !risk.reviewDueDate) {
-      return { disableSchedule: true };
-    }
-    const due = new Date(risk.reviewDueDate);
-    const today = new Date();
-    due.setHours(0, 0, 0, 0);
-    today.setHours(0, 0, 0, 0);
-    if (due.getTime() > today.getTime()) return { disableSchedule: false };
-    await notificationService.create({
-      userId: risk.ownerUserId,
-      taskId: risk.taskId,
-      type: NotificationType.RISK_REVIEW_DUE,
-      title: '已接受风险到期复查',
-      content: `${risk.code} ${risk.title} 已到复查日期，请重新确认处置结论`,
-    });
-    await auditLogService.log({
-      userId: risk.ownerUserId,
-      operationType: OperationType.CREATE,
-      resourceType: 'risk_review_reminder',
-      resourceId: risk.id,
-      operationDetails: `发送已接受风险 ${risk.code} 的到期复查提醒`,
-      success: true,
-      departmentId: risk.ownerDepartmentId,
-    });
-    return { disableSchedule: true };
+  async sendAcceptedRiskReviewReminder(id: string) {
+    return (await import('./risk-review.service')).remind(id);
   }
+
 
   async close(
     id: string,

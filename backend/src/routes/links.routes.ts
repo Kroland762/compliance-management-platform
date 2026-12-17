@@ -5,7 +5,7 @@ import { authorize } from '../middlewares/auth';
 import { asyncHandler } from '../utils/http';
 import { Actor, fail, record, sql } from '../services/workflow-policy';
 import access from '../services/object-access.service';
-import { mutation } from './workflow.routes';
+import { mutation } from '../utils/workflow-mutation';
 import {
   AuditTask,
   RiskRecord,

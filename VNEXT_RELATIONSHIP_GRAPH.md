@@ -157,3 +157,9 @@ BENCHMARK_CONFIRM=temporary-only npm run benchmark:vnext
 
 门禁为 10 万评估单元普通列表 P95 < 500ms、驾驶舱 P95 < 1s，以及 1 万评估单元发布
 < 60s。
+
+## 风险接受和复评（迁移 032）
+
+每个租户的 risk_records 与 risk_reviews 为一对多关系，部分唯一索引限制每项风险只有一条待审批申请。risk_review_notices 按风险、接受周期、提醒阶段和接收人去重。public.task_schedules 复用 risk_review 作业。迁移恢复已有接受风险的停用复查作业。已生成审批或通知记录后禁止直接回退迁移。
+
+GET /api/risks/reviews 按当前成员和风险权限分页，GET /api/risks/:id/reviews 返回审批历史与候选人。POST /api/risks/:id/accept 需要 If-Match 和 Idempotency-Key。action 为 apply 时提供 reviewer、reason、reviewDueDate，approved、rejected、withdrawn 需要 requestId，rejected 还需要 reason。reopened 需要 reason。决定时锁定风险并校验申请版本及人员范围，批准后在同一事务内更新接受记录、关联发现和调度，提交后启动本地作业。复查到期状态按业务日期计算，续期不修改历史报告。
