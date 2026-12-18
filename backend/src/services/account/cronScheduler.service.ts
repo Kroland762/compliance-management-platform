@@ -67,6 +67,7 @@ export class CronSchedulerService {
     resourceType: 'assessment_plan' | 'risk_review',
     resourceId: string,
     cronExpression: string,
+    transaction?:Transaction,
   ): Promise<void> {
     const context = getTenantStore();
     if (!context?.tenantId || context.schema === 'public') throw new Error('调度注册缺少租户上下文');
@@ -80,8 +81,9 @@ export class CronSchedulerService {
       cronExpression,
       enabled: true,
       consecutiveFailures: 0,
-    }, { returning: true });
-    this.startLocalJob(schedule);
+    }, { returning: true, transaction });
+    if(transaction) transaction.afterCommit(()=>{this.startLocalJob(schedule);});
+    else this.startLocalJob(schedule);
   }
 
   async unregisterResourceJob(resourceType: 'assessment_plan' | 'risk_review', resourceId: string): Promise<void> {

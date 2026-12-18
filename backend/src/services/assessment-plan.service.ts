@@ -1,8 +1,9 @@
+import { governed,fail } from './workflow-policy';
 import cron from 'node-cron';
 import { Op, QueryTypes } from 'sequelize';
 import sequelize from '../config/database';
 import {
-  Asset,
+  Asset, TenantMember, TenantMemberStatus,
   AssessmentPlan,
   AssessmentPlanExecution,
   AssessmentPlanExecutionStatus,
@@ -37,11 +38,12 @@ interface PlanInput {
     assignedTo: string;
     responsibleDepartmentId: string;
   }>;
+  lockVersion?: number; oneTime?: boolean; deadlineDays?: number;
   enabled?: boolean;
 }
 
 class AssessmentPlanService {
-  private async validate(input: PlanInput, user: RequestUser) {
+  async validate(input: PlanInput, user: RequestUser) {
     if (!input.name?.trim() || !cron.validate(input.cronExpression)) {
       throw new AppError(400, 'VALIDATION_ERROR', '计划名称或 Cron 表达式无效');
     }
@@ -95,10 +97,12 @@ class AssessmentPlanService {
   async create(input: PlanInput, user: RequestUser) {
     await this.validate(input, user);
     const plan = await AssessmentPlan.create({
-      ...input,
+      templateId:input.templateId,assessmentType:input.assessmentType,defaultDepartmentId:input.defaultDepartmentId,
+      cronExpression:input.cronExpression,scopeSnapshot:input.scopeSnapshot,matrixSnapshot:input.matrixSnapshot,
+      oneTime:input.oneTime,deadlineDays:input.deadlineDays,
       name: input.name.trim(),
       timeZone: input.timeZone || 'Asia/Shanghai',
-      enabled: input.enabled !== false,
+      enabled: !(await governed(new Date())) && input.enabled !== false,
       createdBy: user.userId,
     });
     if (plan.enabled) await cronSchedulerService.registerResourceJob('assessment_plan', plan.id, plan.cronExpression);
@@ -118,11 +122,21 @@ class AssessmentPlanService {
     const plan = await objectAccessService.assessmentPlanOrNotFound(id, user, 'update');
     const merged = { ...plan.toJSON(), ...input } as PlanInput;
     await this.validate(merged, user);
-    await plan.update({
-      ...input,
+    const protectedPlan=await governed(new Date());
+    const changing=Object.keys(input).some(key=>key!=='enabled' && key!=='lockVersion');
+    if(protectedPlan && !changing && input.enabled) fail('请提交计划审批');
+    if(protectedPlan && input.lockVersion!==plan.lockVersion) fail('计划版本已更新');
+    const [changed]=await AssessmentPlan.update({
+      name:merged.name.trim(),templateId:merged.templateId,assessmentType:merged.assessmentType,
+      defaultDepartmentId:merged.defaultDepartmentId,cronExpression:merged.cronExpression,
+      oneTime:merged.oneTime,deadlineDays:merged.deadlineDays,scopeSnapshot:merged.scopeSnapshot,
+      matrixSnapshot:merged.matrixSnapshot,enabled:merged.enabled,
+      ...(protectedPlan?{enabled:false}:{}),
       ...(input.name !== undefined ? { name: input.name.trim() } : {}),
       lockVersion: plan.lockVersion + 1,
-    });
+    },{where:{id,lockVersion:plan.lockVersion}});
+    if(!changed) fail('计划版本已更新');
+    await plan.reload();
     if (plan.enabled) await cronSchedulerService.registerResourceJob('assessment_plan', plan.id, plan.cronExpression);
     else await cronSchedulerService.unregisterResourceJob('assessment_plan', plan.id);
     return plan;
@@ -146,12 +160,15 @@ class AssessmentPlanService {
           transaction,
         },
       );
+      const locked=await AssessmentPlan.findByPk(planId,{transaction,lock:transaction.LOCK.UPDATE});
+      if(!locked || locked.lockVersion!==plan.lockVersion || !locked.enabled) fail('计划已变化');
       const existing = await AssessmentPlanExecution.findOne({
         where: { idempotencyKey },
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
       if (existing) return { execution: existing, replayed: true };
+      if(plan.oneTime) await locked.update({enabled:false},{transaction});
       const execution = await AssessmentPlanExecution.create({
         planId,
         triggerTime: new Date(),
@@ -163,13 +180,16 @@ class AssessmentPlanService {
     });
     if (reservation.replayed) return reservation.execution;
     const execution = reservation.execution;
+    if(plan.oneTime) await cronSchedulerService.unregisterResourceJob('assessment_plan',plan.id);
     try {
       const assetIds = plan.scopeSnapshot.map((entry: any) => entry.assetId);
       const activeCount = await Asset.count({ where: { id: { [Op.in]: assetIds }, status: 'active' } });
-      if (activeCount !== assetIds.length) {
+      const people=[...new Set([plan.createdBy,...plan.matrixSnapshot.map(e=>String(e.assignedTo))])];
+      const available=await TenantMember.count({where:{userId:people,status:TenantMemberStatus.ACTIVE}});
+      if (activeCount !== assetIds.length || available!==people.length) {
         await execution.update({
           status: AssessmentPlanExecutionStatus.REQUIRES_ATTENTION,
-          errorMessage: '计划资产范围包含已归档或不存在的资产',
+          errorMessage: '计划包含已归档资产或不可用成员',
         });
         await notificationService.create({
           userId: plan.createdBy,
@@ -201,6 +221,7 @@ class AssessmentPlanService {
         departmentId: plan.defaultDepartmentId,
         createdBy: plan.createdBy,
       });
+      await task.update({periodStart:new Date(),periodEnd:new Date(Date.now()+plan.deadlineDays*86400000)});
       await assessmentScopeService.replaceAssets(task.id, assetIds, internalUser);
       await assessmentScopeService.replaceMatrix(task.id, plan.matrixSnapshot as any, internalUser);
       await execution.update({

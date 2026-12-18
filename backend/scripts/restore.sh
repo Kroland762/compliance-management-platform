@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 apply=false
 if [[ "${1:-}" == "--apply" ]]; then apply=true; fi
@@ -52,16 +53,29 @@ openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BACKUP_ENCRYPTION_KEY -in "$backup
   fi
 )
 
-pg_restore \
-  --exit-on-error \
-  --no-owner \
-  --no-privileges \
-  --host="${DB_HOST:-localhost}" \
-  --port="${DB_PORT:-5432}" \
-  --username="${DB_USER:?DB_USER is required}" \
-  --dbname="$target_db" \
-  "$work_dir/database.dump"
+if [[ "$target_db" == "${DB_NAME:-}" || ! "$target_db" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]; then
+  echo "Choose a separate empty database with a simple name" >&2
+  exit 1
+fi
+connection=(--host="${DB_HOST:-localhost}" --port="${DB_PORT:-5432}"
+  --username="${DB_USER:?DB_USER is required}" --dbname="$target_db")
+empty="$(psql -XAt -v ON_ERROR_STOP=1 "${connection[@]}" <<'SQL'
+SELECT NOT EXISTS (
+  SELECT FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_'
+  UNION ALL SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace
+  UNION ALL SELECT FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+  UNION ALL SELECT FROM pg_type WHERE typnamespace = 'public'::regnamespace
+);
+SQL
+)"
+if [[ "$empty" != t ]]; then
+  echo "RESTORE_DB_NAME must be empty" >&2
+  exit 1
+fi
 
+# Check extraction before committing any database changes.
 mkdir -p "$restore_upload_dir"
 tar -C "$restore_upload_dir" -xf "$work_dir/uploads.tar"
+pg_restore --single-transaction --exit-on-error --no-owner --no-privileges \
+  "${connection[@]}" "$work_dir/database.dump"
 echo "Restore completed into '$target_db' and '$restore_upload_dir'"

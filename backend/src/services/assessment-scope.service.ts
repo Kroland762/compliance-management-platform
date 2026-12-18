@@ -1,3 +1,4 @@
+import { governed, fail } from './workflow-policy';
 import { Op, Transaction } from 'sequelize';
 import sequelize from '../config/database';
 import {
@@ -216,16 +217,17 @@ class AssessmentScopeService {
     return this.getMatrix(taskId, user);
   }
 
-  async publish(taskId: string, user: RequestUser) {
+  async publish(taskId: string, user: RequestUser, approved?: Transaction) {
     const stopTimer = assessmentPublishDuration.startTimer();
     try {
-      const result = await sequelize.transaction(async (transaction) => {
+      const publish = async (transaction:Transaction) => {
       const task = await AuditTask.findByPk(taskId, { transaction, lock: transaction.LOCK.UPDATE });
       if (!task) throw new AppError(404, 'NOT_FOUND', '评估不存在');
       await objectAccessService.taskOrNotFound(taskId, user, 'update');
       if (task.publishedAt) {
         return { task, created: 0, total: await QuestionItem.count({ where: { taskId }, transaction }) };
       }
+      if (!approved && await governed(task.createdAt,transaction)) fail('请先提交发布审批');
       if (task.status !== TaskStatus.PREPARING) {
         throw new AppError(409, 'CONFLICT', '当前评估状态不能发布');
       }
@@ -312,8 +314,9 @@ class AssessmentScopeService {
         lockVersion: task.lockVersion + 1,
       }, { transaction });
       return { task, created: createdItems.length, total: createdItems.length, assignees };
-      });
-
+      };
+      const result=approved?await publish(approved):await sequelize.transaction(publish);
+      const notify=async()=>{
       for (const assignee of result.assignees || []) {
         await notificationService.notifyTaskAssigned(assignee, taskId, result.task.name || result.task.assessmentTarget);
       }
@@ -327,6 +330,9 @@ class AssessmentScopeService {
         success: true,
         departmentId: result.task.departmentId,
       });
+      };
+      if(approved) approved.afterCommit(()=>{void notify().catch(e=>console.error('发布后通知失败',e.message));});
+      else await notify();
       stopTimer({ outcome: 'success' });
       return result;
     } catch (error) {

@@ -274,14 +274,13 @@ describe('EvaluationWorkbench column layout', () => {
     fireEvent.blur(answer);
     expect(apiClient.put).not.toHaveBeenCalledWith('/evaluations/evaluation-1/answer', expect.anything());
     expect(screen.getByText('当前有 1 行未提交。')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '仅看待我处理' }));
+    await user.click(screen.getByRole('button', { name: '全部可见条目' }));
     expect(apiClient.put).not.toHaveBeenCalledWith('/evaluations/evaluation-1/answer', expect.anything());
     await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/tasks/task-1/evaluations', expect.objectContaining({
-      params: expect.objectContaining({ filters: JSON.stringify({ mine: true }) }),
+      params: expect.objectContaining({ worklist: 'all' }),
     })));
     expect(screen.getByRole('textbox', { name: '填写 A.1 的现状说明' })).toHaveValue('筛选前草稿');
-    expect(screen.getByText('仅看待我处理', { selector: '.ant-tag' })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId('location-search')).toHaveTextContent('filters='));
+    await waitFor(() => expect(screen.getByTestId('location-search')).toHaveTextContent('worklist=all'));
 
     await user.click(screen.getByRole('button', { name: /^提\s*交$/ }));
     await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/evaluations/evaluation-1/answer', {
@@ -296,7 +295,7 @@ describe('EvaluationWorkbench column layout', () => {
 
     await user.type(screen.getByRole('textbox', { name: '搜索评估点和要求' }), '身份');
     await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/tasks/task-1/evaluations', expect.objectContaining({
-      params: expect.objectContaining({ q: '身份', filters: JSON.stringify({ mine: true }) }),
+      params: expect.objectContaining({ q: '身份', worklist: 'all' }),
     })));
     await user.click(screen.getByRole('button', { name: /清除全部/ }));
     await waitFor(() => expect(screen.queryByLabelText('已生效筛选条件')).not.toBeInTheDocument());

@@ -217,7 +217,7 @@ export default function RuleDetail() {
               高权限关键词
             </Typography.Text>
             <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
-              账户名称包含以下任一关键词的视为高权限账户
+              账户权限字段包含以下任一关键词的视为高权限账户
             </Typography.Text>
             <Select
               mode="tags"

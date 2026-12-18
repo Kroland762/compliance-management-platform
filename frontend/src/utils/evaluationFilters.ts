@@ -14,6 +14,7 @@ export interface EvaluationFilters {
   answer?: AnswerFilter;
   evidence?: PresenceFilter;
   history?: PresenceFilter;
+  itemId?: string;
   sequenceNumber?: string;
   controlPoint?: string;
   columns?: Record<string, DynamicEvaluationFilter>;

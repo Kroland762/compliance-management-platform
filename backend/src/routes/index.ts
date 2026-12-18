@@ -1,3 +1,4 @@
+import linksRoutes from './links.routes';
 import { Application } from 'express';
 import authRoutes from './auth.routes';
 import memberRoutes from './member.routes';
@@ -26,6 +27,8 @@ import assessmentPlanRoutes from './assessment-plan.routes';
 import findingRoutes from './finding.routes';
 import workItemRoutes from './work-item.routes';
 import productComplianceRoutes from './product-compliance.routes';
+import workflowRoutes from './workflow.routes';
+import portalRoutes from './portal.routes';
 import { authenticate } from '../middlewares/auth';
 import { requireTenantContext } from '../middlewares/tenant';
 
@@ -35,6 +38,8 @@ export function registerRoutes(app: Application): void {
 
   // 除认证和租户控制面外，所有业务 API 都必须在已认证租户上下文中运行。
   app.use('/api', authenticate, requireTenantContext);
+  app.use('/api', portalRoutes); app.use('/api', linksRoutes);
+  app.use('/api', workflowRoutes);
   app.use('/api/members', memberRoutes);
   app.use('/api/templates', templateRoutes);
   app.use('/api/tasks', taskRoutes);
@@ -52,6 +57,7 @@ export function registerRoutes(app: Application): void {
   app.use('/api/profile', profileRoutes);
   app.use('/api/lookup', lookupRoutes);
   app.use('/api/export', exportRoutes);
+  app.use('/api/workspace/summary', statsRoutes);
   app.use('/api/stats', statsRoutes);
   app.use('/api/account', accountRoutes);
   app.use('/api/settings', settingsRoutes);

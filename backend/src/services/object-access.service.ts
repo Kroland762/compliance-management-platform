@@ -255,16 +255,31 @@ class ObjectAccessService {
 
   async dossierOrNotFound(id: string, user: RequestUser, action = 'read'): Promise<ProductComplianceDossier> {
     const dossier = await ProductComplianceDossier.findOne({
-      where: { id },
+      where: { id, ...(await this.dossierScope(user, action) as object) },
       include: [{
         model: ProductVersion,
         as: 'productVersion',
         required: true,
-        include: [{ model: Product, as: 'product', where: await this.productScope(user, 'product_dossiers', action), required: true }],
+        include: [{ model: Product, as: 'product', required: true }],
       }],
     });
     if (!dossier) throw new AppError(404, 'NOT_FOUND', '产品合规档案不存在');
     return dossier;
+  }
+
+  async dossierScope(user: RequestUser, action = 'read'): Promise<WhereOptions> {
+    const scope = this.scope(user, 'product_dossiers', action);
+    if (scope === 'all') return {};
+    if (scope === 'assigned' && ['review', 'confirm'].includes(action)) return { reviewerId: user.userId };
+    const versions = await ProductVersion.findAll({
+      attributes: ['id'],
+      include: [{ model: Product, as: 'product', attributes: [], required: true, where: await this.productScope(user, 'product_dossiers', action) }],
+    });
+    const owned = { productVersionId: { [Op.in]: versions.map((version) => version.id) } };
+    // Review assignment grants access only to reading and reviewing this dossier.
+    return scope === 'assigned' && action === 'read'
+      ? { [Op.or]: [owned, { reviewerId: user.userId }] }
+      : owned;
   }
 
   async evaluationOrNotFound(id: string, user: RequestUser, action = 'read'): Promise<QuestionItem> {

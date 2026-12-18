@@ -16,6 +16,7 @@ interface ProblemAccountAttributes {
   accountDataId: string | null;
   ruleId: string;
   accountId: string;
+  accountNameSnapshot: string | null;
   problemDescription: string;
   severity: string;
   status: ProblemStatus;
@@ -29,7 +30,7 @@ interface ProblemAccountAttributes {
   updatedAt: Date;
 }
 
-type CreationAttributes = Optional<ProblemAccountAttributes, 'id' | 'lastSeenAt' | 'resolvedAt' | 'resolvedBy' | 'resolutionNotes' | 'createdAt' | 'updatedAt'>;
+type CreationAttributes = Optional<ProblemAccountAttributes, 'id' | 'accountNameSnapshot' | 'lastSeenAt' | 'resolvedAt' | 'resolvedBy' | 'resolutionNotes' | 'createdAt' | 'updatedAt'>;
 
 class ProblemAccount extends Model<ProblemAccountAttributes, CreationAttributes> implements ProblemAccountAttributes {
   declare id: string;
@@ -37,6 +38,7 @@ class ProblemAccount extends Model<ProblemAccountAttributes, CreationAttributes>
   declare accountDataId: string | null;
   declare ruleId: string;
   declare accountId: string;
+  declare accountNameSnapshot: string | null;
   declare problemDescription: string;
   declare severity: string;
   declare status: ProblemStatus;
@@ -56,6 +58,7 @@ ProblemAccount.init({
   accountDataId: { type: DataTypes.UUID, allowNull: true },
   ruleId: { type: DataTypes.UUID, allowNull: false },
   accountId: { type: DataTypes.STRING(255), allowNull: false },
+  accountNameSnapshot: { type: DataTypes.STRING(255), allowNull: true },
   problemDescription: { type: DataTypes.TEXT, allowNull: false },
   severity: { type: DataTypes.STRING(20), allowNull: false },
   status: { type: DataTypes.STRING(20), allowNull: false, defaultValue: ProblemStatus.PENDING },

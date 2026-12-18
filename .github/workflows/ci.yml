@@ -80,8 +80,11 @@ jobs:
       - name: Compose and deployment script validation
         run: |
           docker compose --env-file .env.docker.example config --quiet
-          bash -n deploy/cloud-preflight.sh deploy/render-nginx.sh backend/scripts/backup.sh backend/scripts/restore.sh
+          for script in deploy/*.sh backend/scripts/*.sh; do bash -n "$script"; done
           ./deploy/render-nginx.sh .env.docker.example /tmp/compliance-nginx.conf
+
+      - name: Verify encrypted backup and isolated restore
+        run: backend/scripts/test-backup.sh
 
       - name: Create isolated legacy migration compatibility database
         env:

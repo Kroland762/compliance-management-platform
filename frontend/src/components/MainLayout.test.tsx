@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import apiClient from '../api/client';
@@ -18,6 +18,7 @@ vi.mock('../views/Profile', () => ({ default: () => null }));
 describe('MainLayout platform mode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(apiClient.get).mockResolvedValue({data:{}} as any);
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -99,8 +100,8 @@ describe('MainLayout platform mode', () => {
     );
     expect(await screen.findByRole('button', { name: '产品合规' })).toBeInTheDocument();
     expect(screen.getByText('产品台账')).toBeInTheDocument();
-    expect(screen.getByText('待复核')).toBeInTheDocument();
-    expect(screen.getByText('配置管理')).toBeInTheDocument();
+    expect(screen.getByText('产品档案待复核')).toBeInTheDocument();
+    expect(screen.getByText('产品类型与问卷配置')).toBeInTheDocument();
     expect(screen.getByText('产品内容')).toBeInTheDocument();
   });
 
@@ -157,15 +158,18 @@ describe('MainLayout platform mode', () => {
 
     render(
       <MemoryRouter initialEntries={['/dashboard']}>
-        <Routes><Route path="/" element={<MainLayout />}><Route path="dashboard" element={<div>工作台内容</div>} /></Route></Routes>
+        <Routes><Route path="/" element={<MainLayout />}><Route path="dashboard" element={<div>工作台内容</div>} /><Route path="assessments/overview" element={<div/>} /></Route></Routes>
       </MemoryRouter>,
     );
 
     expect(await screen.findByRole('button', { name: '合规评估' })).toBeInTheDocument();
-    expect(screen.getByText('评估项目')).toBeInTheDocument();
     expect(screen.getByText('我的待办')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name:'合规评估'}));
+    expect(screen.getByText('评估项目')).toBeInTheDocument();
+    expect(screen.getByText('我的评估')).toBeInTheDocument();
     expect(screen.getByText('不符合项')).toBeInTheDocument();
-    expect(screen.getByText('风险与整改')).toBeInTheDocument();
+    expect(screen.queryByText('风险与整改')).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'风险管理'})).toBeInTheDocument();
     expect(screen.queryByText('合规标准')).not.toBeInTheDocument();
     expect(screen.queryByText('资产台账')).not.toBeInTheDocument();
     expect(screen.queryByText('资质台账')).not.toBeInTheDocument();

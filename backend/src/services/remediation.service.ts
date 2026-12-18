@@ -1,3 +1,4 @@
+import { overdueAction } from './risk-dashboard.service';
 import { Op, QueryTypes } from 'sequelize';
 import sequelize from '../config/database';
 import { getTenantStore } from '../middlewares/tenant';
@@ -104,17 +105,30 @@ class RemediationService {
 
   async list(query: Record<string, unknown>, user: RequestUser) {
     const { page, pageSize } = parsePagination(query as any);
-    const where: any = await objectAccessService.remediationScope(user);
+    const where: any = { [Op.and]: [await objectAccessService.remediationScope(user)] };
+    if (query.taskId) {
+      const task = await objectAccessService.taskOrNotFound(String(query.taskId), user);
+      if (!user.permissions.tasks?.includes('read')) throw new AppError(403,'FORBIDDEN','无权查看项目');
+      const ids = new Set<string>();
+      if (user.permissions.risks?.includes('read')) {
+        const risks = await RiskRecord.findAll({attributes:['id'],where:{[Op.and]:[{taskId:task.id},await objectAccessService.riskScope(user)]}});
+        const links = await RiskActionLink.findAll({attributes:['actionId'],where:{riskId:risks.map(r=>r.id)}});
+        links.forEach(l=>ids.add(l.actionId));
+      }
+      if (user.permissions.findings?.includes('read')) {
+        const findings = await Finding.findAll({attributes:['id'],where:{[Op.and]:[{taskId:task.id},await objectAccessService.findingScope(user)]}});
+        const links = await FindingActionLink.findAll({attributes:['actionId'],where:{findingId:findings.map(f=>f.id)}});
+        links.forEach(l=>ids.add(l.actionId));
+      }
+      where.id = {[Op.in]:[...ids]};
+    }
     if (query.status) where.status = query.status;
     if (query.ownerUserId) where.ownerUserId = query.ownerUserId;
     if (query.ownerDepartmentId) where.ownerDepartmentId = query.ownerDepartmentId;
-    if (query.overdue === 'true') {
-      where.dueDate = { [Op.lt]: new Date() };
-      where.status = { [Op.notIn]: [RemediationActionStatus.COMPLETED, RemediationActionStatus.CANCELLED] };
-    }
+    if (query.overdue === 'true') where[Op.and].push(overdueAction());
     const { rows, count } = await RemediationAction.findAndCountAll({
       where,
-      order: [['dueDate', 'ASC'], ['createdAt', 'DESC']],
+      order: [['dueDate', 'ASC'], ['createdAt', 'DESC'], ['id', 'ASC']],
       limit: pageSize,
       offset: (page - 1) * pageSize,
     });

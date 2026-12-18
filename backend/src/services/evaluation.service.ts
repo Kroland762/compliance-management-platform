@@ -1,4 +1,4 @@
-import { col, fn, Op, Transaction, where as sqlWhere } from 'sequelize';
+import { col, fn, literal, Op, Transaction, where as sqlWhere } from 'sequelize';
 import sequelize from '../config/database';
 import {
   AuditTask,
@@ -9,7 +9,6 @@ import {
   EvaluationWorkflowStatus,
   EvaluationAsset,
   EvaluationHistoryLink,
-  EvidenceFile,
   EvidenceStatus,
   EvidenceType,
   Finding,
@@ -33,11 +32,14 @@ import { assertLockVersion } from '../utils/optimistic-lock';
 import findingService, { type FindingReviewInput } from './finding.service';
 import taskLifecycleService from './task-lifecycle.service';
 import { normalizeEvaluationColumnSchema } from '../utils/evaluation-columns';
-import { parseEvaluationQuery, type EvaluationFilters } from '../utils/evaluation-filters';
+import { parseEvaluationQuery, parseEvaluationWorklist, type EvaluationFilters } from '../utils/evaluation-filters';
 import memberContextService from './member-context.service';
 import lookupService from './lookup.service';
 
 type RequestUser = NonNullable<Express.Request['user']>;
+// Imported templates can give every question a distinct domain; bound the
+// summary response independently of the evaluation-row page size.
+const MAX_WORKLIST_DOMAINS = 2000;
 
 class EvaluationService {
   private canReviewOwnEvaluation(user: RequestUser) {
@@ -122,6 +124,7 @@ class EvaluationService {
     const task = await objectAccessService.taskOrNotFound(taskId, user);
     const { page, pageSize } = parsePagination(query as any);
     const parsed = parseEvaluationQuery(query);
+    const worklistQuery = parseEvaluationWorklist(query);
     const scope = await objectAccessService.evaluationScope(user);
     const allowedDynamicKeys = new Set(normalizeEvaluationColumnSchema(task.columnSchemaSnapshot || [])
       .filter((column) => column.visible !== false && column.source === 'extra')
@@ -136,6 +139,95 @@ class EvaluationService {
     if (query.workflowStatus && !filters.workflowStatuses) filters.workflowStatuses = [query.workflowStatus as EvaluationWorkflowStatus];
     if (query.complianceStatus && !filters.complianceStatuses) filters.complianceStatuses = [query.complianceStatus as ComplianceStatus];
     await this.addFilterClauses(taskId, filters, parsed.q, user, clauses);
+    // Aggregate before applying per-domain pagination or the selected personal category.
+    // The database returns one row per domain, not every question in the assessment.
+    let worklist;
+    if (worklistQuery.worklist) {
+      type DomainAggregate = {
+        name: string;
+        allTotal: string | number;
+        toFill: string | number;
+        returned: string | number;
+        toSubmit: string | number;
+      };
+      const domainName = 'COALESCE("controlDomain", \'\')';
+      // PostgreSQL compares arrays lexicographically. This is the first row's
+      // sequenceNumber/assetId/id key, with null assetIds sorted last as in the
+      // paginated query. MIN keeps constant aggregate state per domain.
+      const firstRowKey = 'MIN(ARRAY["sequenceNumber", COALESCE("assetId"::text, \'~\'), "id"::text])';
+      const personal = `"assignedTo" = ${sequelize.escape(user.userId)}`;
+      const inProgress = `"workflowStatus" IN (${[
+        EvaluationWorkflowStatus.PENDING, EvaluationWorkflowStatus.IN_PROGRESS,
+      ].map((status) => sequelize.escape(status)).join(', ')})`;
+      const hasDescription = '"currentStatusDescription" IS NOT NULL AND "currentStatusDescription" <> \'\'';
+      const aggregateRows = await QuestionItem.findAll({
+        where: { [Op.and]: [...clauses] },
+        attributes: [
+          [literal(domainName), 'name'],
+          [literal('COUNT(*)'), 'allTotal'],
+          [literal(`COUNT(*) FILTER (WHERE ${personal} AND ${inProgress} AND NOT (${hasDescription}))`), 'toFill'],
+          [literal(`COUNT(*) FILTER (WHERE ${personal} AND "workflowStatus" = ${sequelize.escape(EvaluationWorkflowStatus.RETURNED)})`), 'returned'],
+          [literal(`COUNT(*) FILTER (WHERE ${personal} AND ${inProgress} AND ${hasDescription})`), 'toSubmit'],
+          [literal(firstRowKey), 'firstRowKey'],
+        ],
+        group: [fn('COALESCE', col('controlDomain'), '')],
+        order: [literal('"firstRowKey" ASC')],
+        limit: MAX_WORKLIST_DOMAINS + 1,
+        raw: true,
+      }) as unknown as DomainAggregate[];
+      if (aggregateRows.length > MAX_WORKLIST_DOMAINS) {
+        throw new AppError(422, 'WORKLIST_DOMAIN_LIMIT_EXCEEDED', '评估域过多，无法生成待办总览');
+      }
+      const emptyCounts = () => ({ to_fill: 0, returned: 0, to_submit: 0 });
+      const counts = emptyCounts();
+      const domains = new Map<string, { name: string; total: number; counts: ReturnType<typeof emptyCounts> }>();
+      // Filters may hide a domain's earliest row or all of its rows. Build its
+      // position from the authorized assessment, never from the filtered subset.
+      const domainOrder = clauses.length === 2 ? aggregateRows : await QuestionItem.findAll({
+        where: { [Op.and]: [{ taskId }, scope] },
+        attributes: [[literal(domainName), 'name'], [literal(firstRowKey), 'firstRowKey']],
+        group: [fn('COALESCE', col('controlDomain'), '')],
+        order: [literal('"firstRowKey" ASC')],
+        limit: MAX_WORKLIST_DOMAINS + 1,
+        raw: true,
+      }) as unknown as Pick<DomainAggregate, 'name'>[];
+      if (domainOrder.length > MAX_WORKLIST_DOMAINS) {
+        throw new AppError(422, 'WORKLIST_DOMAIN_LIMIT_EXCEEDED', '评估域过多，无法生成待办总览');
+      }
+      for (const row of domainOrder) {
+        const name = row.name;
+        if (!domains.has(name)) domains.set(name, { name, total: 0, counts: emptyCounts() });
+      }
+      for (const row of aggregateRows) {
+        const name = row.name;
+        let domain = domains.get(name);
+        if (!domain) { domain = { name, total: 0, counts: emptyCounts() }; domains.set(name, domain); }
+        domain.counts.to_fill = Number(row.toFill);
+        domain.counts.returned = Number(row.returned);
+        domain.counts.to_submit = Number(row.toSubmit);
+        counts.to_fill += domain.counts.to_fill;
+        counts.returned += domain.counts.returned;
+        counts.to_submit += domain.counts.to_submit;
+        domain.total = worklistQuery.pendingCategory
+          ? domain.counts[worklistQuery.pendingCategory]
+          : worklistQuery.worklist === 'all' ? Number(row.allTotal)
+            : domain.counts.to_fill + domain.counts.returned + domain.counts.to_submit;
+      }
+      worklist = { counts, domains: [...domains.values()] };
+      if (worklistQuery.worklist === 'mine' || worklistQuery.pendingCategory) {
+        clauses.push({ assignedTo: user.userId });
+        const category = worklistQuery.pendingCategory;
+        clauses.push({ workflowStatus: category === 'returned' ? EvaluationWorkflowStatus.RETURNED : {
+          [Op.in]: category ? [EvaluationWorkflowStatus.PENDING, EvaluationWorkflowStatus.IN_PROGRESS]
+            : [EvaluationWorkflowStatus.PENDING, EvaluationWorkflowStatus.IN_PROGRESS, EvaluationWorkflowStatus.RETURNED],
+        } });
+        if (category === 'to_fill') clauses.push({ [Op.or]: [{ currentStatusDescription: null }, { currentStatusDescription: '' }] });
+        if (category === 'to_submit') clauses.push({ currentStatusDescription: { [Op.ne]: '', [Op.not]: null } });
+      }
+      if (worklistQuery.worklistDomain !== undefined) clauses.push(worklistQuery.worklistDomain === ''
+        ? { [Op.or]: [{ controlDomain: null }, { controlDomain: '' }] }
+        : { controlDomain: worklistQuery.worklistDomain });
+    }
     const queryWhere: any = { [Op.and]: clauses };
     const unfilteredTotal = await QuestionItem.count({ where: { [Op.and]: [{ taskId }, scope] } });
     const { rows, count } = await QuestionItem.findAndCountAll({
@@ -163,7 +255,7 @@ class EvaluationService {
     return {
       items: rows.map((row) => this.safe(row, snapshots.get(row.id), assignees)),
       pagination: pagination(page, pageSize, count),
-      summary: { unfilteredTotal },
+      summary: { unfilteredTotal, ...(worklist ? { worklist } : {}) },
     };
   }
 
@@ -184,6 +276,7 @@ class EvaluationService {
       { controlPoint: { [Op.iLike]: `%${q}%` } },
       sqlWhere(fn('jsonb_extract_path_text', col('templateDataSnapshot'), 'extraData', '检查内容'), { [Op.iLike]: `%${q}%` }),
     ] });
+    if (filters.itemId) clauses.push({ id: filters.itemId });
     if (filters.sequenceNumber) clauses.push({ sequenceNumber: filters.sequenceNumber });
     if (filters.controlPoint) clauses.push({ controlPoint: { [Op.iLike]: `%${filters.controlPoint}%` } });
     if (filters.controlDomains?.length) clauses.push({ controlDomain: { [Op.in]: filters.controlDomains } });
@@ -194,35 +287,27 @@ class EvaluationService {
       { assignedTo: user.userId, workflowStatus: { [Op.in]: [EvaluationWorkflowStatus.PENDING, EvaluationWorkflowStatus.IN_PROGRESS, EvaluationWorkflowStatus.RETURNED] } },
       { reviewClaimedBy: user.userId, workflowStatus: EvaluationWorkflowStatus.SUBMITTED },
     ] });
+    // Correlate presence filters to the scoped row instead of loading every
+    // matching ID into Node before the final pagination query.
+    const evaluationId = '"QuestionItem"."id"';
     if (filters.assetIds?.length) {
-      const links = await EvaluationAsset.findAll({ where: { taskId, assetId: { [Op.in]: filters.assetIds } }, attributes: ['questionItemId'], raw: true });
-      clauses.push({ id: { [Op.in]: links.map((link: any) => link.questionItemId) } });
+      const assetIds = filters.assetIds.map((assetId) => sequelize.escape(assetId)).join(', ');
+      clauses.push(literal(`EXISTS (SELECT 1 FROM "evaluation_assets" AS "asset_filter"
+        WHERE "asset_filter"."questionItemId" = ${evaluationId}
+          AND "asset_filter"."taskId" = ${sequelize.escape(taskId)}
+          AND "asset_filter"."assetId" IN (${assetIds}))`));
     }
-    let taskItemIds: string[] | undefined;
-    const itemIds = async () => {
-      if (!taskItemIds) {
-        const items = await QuestionItem.findAll({ where: { taskId }, attributes: ['id'], raw: true });
-        taskItemIds = items.map((item: any) => item.id);
-      }
-      return taskItemIds;
-    };
     if (filters.evidence) {
-      const evidence = await EvidenceFile.findAll({
-        where: { questionItemId: { [Op.in]: await itemIds() }, evidenceType: EvidenceType.CURRENT, status: EvidenceStatus.ACTIVE },
-        attributes: ['questionItemId'], raw: true,
-      });
-      const ids = [...new Set(evidence.map((item: any) => item.questionItemId).filter(Boolean))];
-      if (filters.evidence === 'present') clauses.push({ id: { [Op.in]: ids } });
-      else if (ids.length) clauses.push({ id: { [Op.notIn]: ids } });
+      const exists = `EXISTS (SELECT 1 FROM "evidence_files" AS "evidence_filter"
+        WHERE "evidence_filter"."questionItemId" = ${evaluationId}
+          AND "evidence_filter"."evidenceType" = ${sequelize.escape(EvidenceType.CURRENT)}
+          AND "evidence_filter"."status" = ${sequelize.escape(EvidenceStatus.ACTIVE)})`;
+      clauses.push(literal(filters.evidence === 'present' ? exists : `NOT (${exists})`));
     }
     if (filters.history) {
-      const links = await EvaluationHistoryLink.findAll({
-        where: { currentEvaluationId: { [Op.in]: await itemIds() } },
-        attributes: ['currentEvaluationId'], raw: true,
-      });
-      const ids = [...new Set(links.map((item: any) => item.currentEvaluationId))];
-      if (filters.history === 'present') clauses.push({ id: { [Op.in]: ids } });
-      else if (ids.length) clauses.push({ id: { [Op.notIn]: ids } });
+      const exists = `EXISTS (SELECT 1 FROM "evaluation_history_links" AS "history_filter"
+        WHERE "history_filter"."currentEvaluationId" = ${evaluationId})`;
+      clauses.push(literal(filters.history === 'present' ? exists : `NOT (${exists})`));
     }
     for (const [key, condition] of Object.entries(filters.columns || {})) {
       const expression = this.snapshotExpression(key);

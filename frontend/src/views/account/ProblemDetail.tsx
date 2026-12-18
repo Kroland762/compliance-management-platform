@@ -1,3 +1,4 @@
+import { Links } from '../../modules/workspace/Links';
 import { useEffect, useState } from 'react';
 import { Drawer, Descriptions, Tag, Typography, Button, Space, Select, Input, Timeline, message, Spin, Divider } from 'antd';
 import { ClockCircleOutlined } from '@ant-design/icons';
@@ -11,7 +12,7 @@ const { TextArea } = Input;
 const severityColors: Record<string, string> = { HIGH: 'red', MEDIUM: 'orange', LOW: 'green' };
 const severityLabels: Record<string, string> = { HIGH: '高', MEDIUM: '中', LOW: '低' };
 const statusColors: Record<string, string> = { PENDING: 'red', PROCESSING: 'orange', RESOLVED: 'green', AUTO_RESOLVED: 'blue', FALSE_POSITIVE: 'default', IGNORED: 'default' };
-const statusLabels: Record<string, string> = { PENDING: '待处理', PROCESSING: '处理中', RESOLVED: '已解决', AUTO_RESOLVED: '自动修复', FALSE_POSITIVE: '误报', IGNORED: '已忽略' };
+const statusLabels: Record<string, string> = { PENDING: '待处理', PROCESSING: '处理中', RESOLVED: '已解决', AUTO_RESOLVED: '复查关闭', FALSE_POSITIVE: '误报', IGNORED: '已忽略' };
 
 interface Props {
   visible: boolean;
@@ -63,7 +64,8 @@ export default function ProblemDetail({ visible, problemId, onClose, onStatusUpd
 
   const statusOptions = [
     { value: 'PENDING', label: '待处理' }, { value: 'PROCESSING', label: '处理中' },
-    { value: 'RESOLVED', label: '已解决' }, { value: 'FALSE_POSITIVE', label: '误报' }, { value: 'IGNORED', label: '已忽略' },
+    { value: 'RESOLVED', label: '已解决' }, { value: 'AUTO_RESOLVED', label: '复查关闭', disabled: true },
+    { value: 'FALSE_POSITIVE', label: '误报' }, { value: 'IGNORED', label: '已忽略' },
   ];
 
   return (
@@ -79,6 +81,7 @@ export default function ProblemDetail({ visible, problemId, onClose, onStatusUpd
       ) : problem ? (
         <div>
           {/* Basic Info */}
+          <Links type="problem" id={problem.id}/>
           <Descriptions column={1} size="small" bordered style={{ marginBottom: 16 }}>
             <Descriptions.Item label="账户ID">
               <Text code>{problem.accountId}</Text>
@@ -104,7 +107,9 @@ export default function ProblemDetail({ visible, problemId, onClose, onStatusUpd
               </Descriptions.Item>
             )}
             {problem.resolutionNotes && (
-              <Descriptions.Item label="解决备注">{problem.resolutionNotes}</Descriptions.Item>
+              <Descriptions.Item label={['RESOLVED', 'AUTO_RESOLVED'].includes(problem.status) ? '解决备注' : '状态备注'}>
+                {problem.resolutionNotes}
+              </Descriptions.Item>
             )}
           </Descriptions>
 

@@ -1,5 +1,8 @@
+import {RiskReviews} from '../modules/risk-management/Reviews';
+import { Links } from '../modules/workspace/Links';
+import { AssessmentPanel } from '../modules/risk-management/Scoring';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Card, DatePicker, Descriptions, Form, Input, List, message, Modal, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Descriptions, Form, Input, List, message, Modal, Space, Tag, Typography } from 'antd';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import apiClient from '../api/client';
 import { getApiErrorMessage } from '../utils/error';
@@ -12,7 +15,6 @@ export default function RiskDetail() {
   const navigate = useNavigate();
   const can = useAuthStore((state) => state.hasPermission);
   const [risk, setRisk] = useState<any>();
-  const [acceptOpen, setAcceptOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
   const [form] = Form.useForm();
   const load = () => apiClient.get(`/risks/${id}`).then((response: any) => setRisk(response.data));
@@ -24,7 +26,6 @@ export default function RiskDetail() {
         headers: { 'If-Match': `"${risk.lockVersion}"` },
       });
       message.success('操作成功');
-      setAcceptOpen(false);
       setCloseOpen(false);
       load();
     } catch (error) {
@@ -56,7 +57,6 @@ export default function RiskDetail() {
           {pending && can('risks', 'update') && <Button onClick={() => navigate(`/risks/${risk.id}/edit`)}>编辑</Button>}
           {pending && can('risks', 'update') && <Button danger onClick={remove}>删除</Button>}
           {pending && can('risks', 'confirm') && <Button type="primary" onClick={() => action('confirm')}>确认风险</Button>}
-          {!pending && can('risks', 'accept') && ['open', 'remediating'].includes(risk.status) && <Button onClick={() => setAcceptOpen(true)}>接受风险</Button>}
           {!pending && can('risks', 'close') && ['remediating', 'pending_verification'].includes(risk.status) && <Button disabled={!canClose} onClick={() => setCloseOpen(true)}>关闭风险</Button>}
           {!pending && can('remediation_actions', 'create') && ['open', 'remediating', 'pending_verification'].includes(risk.status) && <Button type="primary" onClick={() => navigate(`/remediation-actions/new?riskId=${risk.id}`)}>创建整改行动</Button>}
         </Space>
@@ -68,7 +68,7 @@ export default function RiskDetail() {
         <Descriptions column={3}>
           <Descriptions.Item label="等级"><Tag color={RISK_LEVEL[risk.riskLevel]?.color}>{RISK_LEVEL[risk.riskLevel]?.text || risk.riskLevel}</Tag></Descriptions.Item>
           <Descriptions.Item label="处置策略">{TREATMENT_STRATEGY[risk.treatmentStrategy] || risk.treatmentStrategy}</Descriptions.Item>
-          <Descriptions.Item label="状态"><Tag color={RISK_STATUS[risk.status]?.color}>{RISK_STATUS[risk.status]?.text || risk.status}</Tag></Descriptions.Item>
+          <Descriptions.Item label="状态">{risk.acceptanceExpired ? <Tag color="red">接受已到期</Tag> : <Tag color={RISK_STATUS[risk.status]?.color}>{RISK_STATUS[risk.status]?.text || risk.status}</Tag>}</Descriptions.Item>
           <Descriptions.Item label="创建方式">{RISK_CREATION_MODE[risk.creationMode] || risk.creationMode}</Descriptions.Item>
           <Descriptions.Item label="发现来源">{RISK_DISCOVERY_SOURCE[risk.discoverySource] || risk.discoverySource}</Descriptions.Item>
           <Descriptions.Item label="责任部门">{risk.ownerDepartment?.name || '—'}</Descriptions.Item>
@@ -78,6 +78,9 @@ export default function RiskDetail() {
           <Descriptions.Item label="期限">{risk.dueDate || '—'}</Descriptions.Item>
         </Descriptions>
       </Card>
+      {!pending && can('risks','accept') && <RiskReviews key={'review:'+risk.id+':'+risk.lockVersion} risk={risk} reload={load}/>}
+      <Links type="risk"  id={risk.id}/>
+      {!pending && can('risks', 'read') && <AssessmentPanel key={risk.id + ':' + risk.lockVersion} risk={risk} reload={load} />}
       {risk.creationMode === 'manual' ? <Card title="独立风险来源" style={{ marginBottom: 18 }}>
         <Descriptions column={2}>
           <Descriptions.Item label="发现来源">{RISK_DISCOVERY_SOURCE[risk.discoverySource] || risk.discoverySource}</Descriptions.Item>
@@ -123,12 +126,6 @@ export default function RiskDetail() {
           </List.Item>
         )} />
       </Card>
-      <Modal title="接受风险" open={acceptOpen} onCancel={() => setAcceptOpen(false)} onOk={() => form.submit()}>
-        <Form form={form} layout="vertical" onFinish={(values) => action('accept', { reason: values.reason, reviewDueDate: values.reviewDueDate.format('YYYY-MM-DD') })}>
-          <Form.Item name="reason" label="接受原因" rules={[{ required: true }]}><Input.TextArea rows={4} /></Form.Item>
-          <Form.Item name="reviewDueDate" label="复查日期" rules={[{ required: true }]}><DatePicker /></Form.Item>
-        </Form>
-      </Modal>
       <Modal title="关闭风险" open={closeOpen} onCancel={() => setCloseOpen(false)} onOk={() => action('close', { comment: form.getFieldValue('comment') })}>
         <Form form={form} layout="vertical"><Form.Item name="comment" label="关闭说明"><Input.TextArea rows={4} /></Form.Item></Form>
       </Modal>

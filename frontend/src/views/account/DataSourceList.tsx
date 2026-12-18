@@ -32,8 +32,12 @@ export default function DataSourceList() {
   const can = useAuthStore((state) => state.hasPermission);
   const [data, setData] = useState<DataSource[]>([]);
   const [loading, setLoading] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [keyword, setKeyword] = useState('');
+  const [search, setSearch] = useState('');
   const [syncing, setSyncing] = useState<string | null>(null);
   const [togglingDs, setTogglingDs] = useState<string | null>(null);
   const [connectionMap, setConnectionMap] = useState<Record<string, 'ok' | 'fail' | 'testing'>>({});
@@ -41,21 +45,27 @@ export default function DataSourceList() {
 
   const fetchData = () => {
     setLoading(true);
-    const params: any = {};
-    if (keyword) params.search = keyword;
+    const params: any = { page, pageSize };
+    if (search) params.search = search;
     dataSourceApi.list(params)
       .then((res: any) => {
         const items = res.data?.items || [];
         setData(items);
+        setTotal(res.data?.pagination?.total || 0);
         setLoadError(null);
       })
       .catch((error: any) => setLoadError(getApiErrorMessage(error, '获取数据源列表失败')))
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { fetchData(); }, []);
+  useEffect(() => { fetchData(); }, [search, page, pageSize]);
 
-  const handleSearch = () => fetchData();
+  const handleSearch = () => {
+    const nextSearch = keyword.trim();
+    setPage(1);
+    if (search === nextSearch && page === 1) fetchData();
+    else setSearch(nextSearch);
+  };
 
   const handleTestConnection = async (id: string) => {
     setConnectionMap(prev => ({ ...prev, [id]: 'testing' }));
@@ -102,7 +112,8 @@ export default function DataSourceList() {
     try {
       await dataSourceApi.delete(id);
       message.success('数据源已删除');
-      fetchData();
+      if (page > 1 && data.length === 1) setPage(page - 1);
+      else fetchData();
     } catch (err: any) {
       message.error(getApiErrorMessage(err, '删除失败'));
     }
@@ -248,15 +259,23 @@ export default function DataSourceList() {
         loading={loading}
         scroll={{ x: 1100 }}
         size="small"
+        pagination={{
+          current: page, pageSize, total, showSizeChanger: true,
+          showTotal: (count) => `共 ${count} 条`,
+          onChange: (nextPage, nextPageSize) => {
+            setPage(nextPageSize === pageSize ? nextPage : 1);
+            setPageSize(nextPageSize);
+          },
+        }}
         locale={{
           emptyText: loadError ? (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂时无法显示数据源，请重试" />
           ) : (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={keyword ? '没有找到匹配的数据源' : '还没有数据源，请先添加一个数据源'}
+              description={search ? '没有找到匹配的数据源' : can('data_sources', 'create') ? '还没有数据源，请先添加一个数据源' : '当前没有可查看的数据源'}
             >
-              {!keyword && can('data_sources', 'create') && (
+              {!search && can('data_sources', 'create') && (
                 <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/account-audit/data-sources/new')}>
                   添加数据源
                 </Button>

@@ -337,6 +337,33 @@ describeIntegration('tenant identity, membership, roles and organization governa
       .rejects.toThrow('存在未过期的登录会话');
   });
 
+  test('029 fills only missing names from the original source and preserves snapshots on replay', async () => {
+    const migration = require('../src/config/migrations/registry').default
+      .find((item) => item.id === '029_tenant_account_problem_name_snapshot');
+    const transaction = await sequelize.transaction();
+    const query = (sql) => sequelize.query(sql, { transaction });
+    try {
+      await query(`
+        CREATE SCHEMA tenant_snapshot_test;
+        SET LOCAL search_path TO tenant_snapshot_test;
+        CREATE TABLE account_audit_tasks (id int, "sourceId" int);
+        CREATE TABLE account_data (id int, "sourceId" int, "accountId" text, "accountName" text);
+        CREATE TABLE account_problems ("taskId" int, "accountDataId" int, "accountId" text);
+        INSERT INTO account_audit_tasks VALUES (1, 10);
+        INSERT INTO account_data VALUES (1, 10, 'shared', ' Original '), (2, 20, 'shared', 'Other');
+        INSERT INTO account_problems VALUES (1, 1, 'shared'), (1, 2, 'shared');
+      `);
+      await migration.up('tenant_snapshot_test', transaction);
+      await query(`UPDATE account_data SET "accountName" = 'Renamed' WHERE id = 1`);
+      await migration.up('tenant_snapshot_test', transaction);
+      const [rows] = await query('SELECT "accountNameSnapshot" FROM account_problems ORDER BY "accountDataId"');
+      expect(rows).toEqual([{ accountNameSnapshot: 'Original' }, { accountNameSnapshot: null }]);
+      await expect(migration.down('tenant_snapshot_test', transaction)).rejects.toThrow('不能安全回滚');
+    } finally {
+      await transaction.rollback();
+    }
+  });
+
   test('active members require exactly one primary department and at least one role', async () => {
     const { DepartmentMember, MemberRole } = require('../src/models');
     const { runWithTenantContext } = require('../src/middlewares/tenant');

@@ -11,6 +11,7 @@ describe('evaluation filter query validation', () => {
       answer: 'answered',
       evidence: 'present',
       history: 'absent',
+      itemId: '11111111-2222-3333-4444-555555555555',
       sequenceNumber: 'A.1',
       controlPoint: '身份',
       columns: {

@@ -23,7 +23,8 @@ export default function PrivateRoute({ children, permission, fallbackPath = '/da
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    return <Navigate to="/login" state={{ from: /^\/(risk-management|risks|remediation-actions|governance)(\/|$)/.test(location.pathname)
+      ? location.pathname + location.search + location.hash : location }} replace />;
   }
 
   if (useAuthStore.getState().user?.mustChangePassword) {

@@ -36,6 +36,8 @@ services:
       JWT_REFRESH_EXPIRES_IN: '86400'
       BUSINESS_TIME_ZONE: ${BUSINESS_TIME_ZONE:-Asia/Shanghai}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY to a random value}
+      ENCRYPTION_KEY_ID: ${ENCRYPTION_KEY_ID:-primary}
+      ENCRYPTION_KEYRING: "${ENCRYPTION_KEYRING:-}"
       METRICS_TOKEN: ${METRICS_TOKEN:?Set METRICS_TOKEN to a random value of at least 32 characters}
     depends_on:
       db:
@@ -61,6 +63,8 @@ services:
       JWT_REFRESH_EXPIRES_IN: '86400'
       BUSINESS_TIME_ZONE: ${BUSINESS_TIME_ZONE:-Asia/Shanghai}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY to a random value}
+      ENCRYPTION_KEY_ID: ${ENCRYPTION_KEY_ID:-primary}
+      ENCRYPTION_KEYRING: "${ENCRYPTION_KEYRING:-}"
       METRICS_TOKEN: ${METRICS_TOKEN:?Set METRICS_TOKEN to a random value of at least 32 characters}
       FRONTEND_URL: https://${DOMAIN:?Set DOMAIN to the public hostname without scheme}
       TRUST_PROXY_HOPS: '1'

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import sequelize from '../src/config/database';
 import {
+  AccountData,
   ProblemAccount,
   ProblemStatus,
   ProblemStatusChangeSource,
@@ -98,5 +99,39 @@ describe('account problem status transitions', () => {
       status: ProblemStatus.RESOLVED,
     }, '00000000-0000-4000-8000-000000000099')).rejects.toThrow(/不存在/);
     expect(existing.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('account problem name snapshots', () => {
+  test('prefers the detection snapshot, then the original linked row, never a newer row with the same account ID', async () => {
+    vi.spyOn(ProblemAccount, 'findAndCountAll').mockResolvedValue({
+      count: 3,
+      rows: [
+        { toJSON: () => ({ id: 'snapshotted', taskId: 'task-a', accountId: 'shared', accountNameSnapshot: 'Original name', AccountDatum: { accountName: 'Changed name' }, AuditRule: { name: 'MFA' } }) },
+        { toJSON: () => ({ id: 'old', taskId: 'task-b', accountId: 'shared', accountNameSnapshot: null, AccountDatum: null, AuditRule: null }) },
+        { toJSON: () => ({ id: 'original', taskId: 'task-a', accountId: 'second', AccountDatum: { accountName: 'Original name' }, AuditRule: null }) },
+      ],
+    } as any);
+    const findAccounts = vi.spyOn(AccountData, 'findAll');
+
+    const result = await problemService.listProblems({});
+
+    expect(result.items.map(item => item.accountName)).toEqual(['Original name', 'shared', 'Original name']);
+    expect(result.items[0].ruleName).toBe('MFA');
+    expect(result.items[0]).not.toHaveProperty('AccountDatum');
+    expect(findAccounts).not.toHaveBeenCalled();
+  });
+
+  test('detail falls back to account ID when no retained source row exists', async () => {
+    vi.spyOn(ProblemAccount, 'findOne').mockResolvedValue({
+      toJSON: () => ({ id: 'old', taskId: 'task-a', accountId: 'deleted', AccountDatum: null, AuditRule: null }),
+    } as any);
+    const findAccounts = vi.spyOn(AccountData, 'findAll');
+
+    const result = await problemService.getProblem('old');
+
+    expect(result.accountName).toBe('deleted');
+    expect(result).not.toHaveProperty('AccountDatum');
+    expect(findAccounts).not.toHaveBeenCalled();
   });
 });

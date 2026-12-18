@@ -50,7 +50,6 @@ export default function Login() {
     setLoading(true);
     try {
       const status = await login(username, password, captchaId, captchaCode);
-      message.success('登录成功');
       const requestedPath = typeof location.state?.from === 'string' && location.state.from.startsWith('/')
         ? location.state.from
         : null;
@@ -232,22 +231,6 @@ export default function Login() {
           </Button>
         </form>
 
-      </div>
-
-      {/* Fixed watermark */}
-      <div style={{
-        position: 'fixed',
-        bottom: 12,
-        left: '50%',
-        transform: 'translateX(-50%)',
-        fontSize: 11,
-        color: 'rgba(0,0,0,0.12)',
-        letterSpacing: '0.02em',
-        pointerEvents: 'none',
-        userSelect: 'none',
-        zIndex: 0,
-      }}>
-        Powered by Deepseek
       </div>
     </div>
   );

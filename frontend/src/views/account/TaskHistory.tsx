@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Typography, Button, Table, Tag, Progress, Space, message, Descriptions, Card } from 'antd';
+import { Typography, Button, Table, Tag, Progress, Space, message, Descriptions, Card, Alert } from 'antd';
 import { ArrowLeftOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import { taskApi, type TaskExecution, type Task } from '../../api/account';
 import { getApiErrorMessage } from '../../utils/error';
@@ -25,29 +25,41 @@ export default function TaskHistory() {
   const [task, setTask] = useState<Task | null>(null);
   const [executions, setExecutions] = useState<TaskExecution[]>([]);
   const [loading, setLoading] = useState(true);
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const [executionsError, setExecutionsError] = useState<string | null>(null);
 
   const fetchData = () => {
-    if (!id) return;
+    if (!id) {
+      setTaskError('任务地址无效');
+      setLoading(false);
+      return;
+    }
     setLoading(true);
+    setTask(null);
+    setExecutions([]);
+    setTaskError(null);
+    setExecutionsError(null);
     Promise.allSettled([
       taskApi.get(id),
       taskApi.executions(id),
     ]).then(([taskRes, execRes]) => {
       if (taskRes.status === 'fulfilled') {
         setTask((taskRes.value as any).data);
+      } else {
+        setTaskError(getApiErrorMessage(taskRes.reason, '获取任务失败'));
       }
       if (execRes.status === 'fulfilled') {
         setExecutions((execRes.value as any).data?.items || []);
+      } else {
+        setExecutionsError(getApiErrorMessage(execRes.reason, '获取执行历史失败'));
       }
-    }).catch(() => {
-      message.error('获取数据失败');
     }).finally(() => setLoading(false));
   };
 
   useEffect(() => { fetchData(); }, [id]);
 
   const handleExecute = async () => {
-    if (!id) return;
+    if (!id || !task || !canExecute) return;
     try {
       await taskApi.execute(id);
       message.success('任务执行请求已提交');
@@ -102,16 +114,19 @@ export default function TaskHistory() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/account-audit/tasks')} type="text" />
           <Title level={3} style={{ fontWeight: 600, letterSpacing: '-0.02em', marginBottom: 24 }}>
-            {task ? task.name : '加载中...'}
+            {task ? task.name : loading ? '加载中...' : '无法查看任务'}
           </Title>
           {task && (
             <Tag color={statusColors[task.status]}>{statusLabels[task.status] || task.status}</Tag>
           )}
         </div>
-        {canExecute && <Button type="primary" icon={<PlayCircleOutlined />} onClick={handleExecute}>
+        {canExecute && task && <Button type="primary" icon={<PlayCircleOutlined />} onClick={handleExecute}>
           立即执行
         </Button>}
       </div>
+
+      {taskError && <Alert type="error" showIcon message="无法查看任务" description={taskError} style={{ marginBottom: 20 }} />}
+      {task && executionsError && <Alert type="error" showIcon message="执行历史加载失败" description={executionsError} style={{ marginBottom: 20 }} />}
 
       {/* Task Info Summary */}
       {task && (
@@ -141,7 +156,7 @@ export default function TaskHistory() {
       )}
 
       {/* Execution History Table */}
-      <div style={{
+      {(task || loading) && !executionsError && <div style={{
         background: 'rgba(255,255,255,0.8)',
         backdropFilter: 'blur(20px)',
         borderRadius: 14,
@@ -158,7 +173,7 @@ export default function TaskHistory() {
           scroll={{ x: 950 }}
           locale={{ emptyText: '暂无执行记录' }}
         />
-      </div>
+      </div>}
     </div>
   );
 }

@@ -47,7 +47,7 @@ describe('DataSourceList permissions', () => {
     render(<MemoryRouter><DataSourceList /></MemoryRouter>);
     await waitFor(() => expect(dataSourceApi.list).toHaveBeenCalled());
     expect(screen.getByRole('heading', { name: '数据源' })).toBeInTheDocument();
-    expect(screen.getByText('还没有数据源，请先添加一个数据源')).toBeInTheDocument();
+    expect(screen.getByText('当前没有可查看的数据源')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /添加数据源/ })).not.toBeInTheDocument();
   });
 
@@ -65,7 +65,7 @@ describe('DataSourceList permissions', () => {
 
     await waitFor(() => expect(dataSourceApi.list).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByText('数据源列表加载失败')).not.toBeInTheDocument());
-    expect(screen.getByText('还没有数据源，请先添加一个数据源')).toBeInTheDocument();
+    expect(screen.getByText('当前没有可查看的数据源')).toBeInTheDocument();
   });
 
   it('offers the add action in an empty list when creation is allowed', async () => {
@@ -77,6 +77,7 @@ describe('DataSourceList permissions', () => {
     render(<MemoryRouter><DataSourceList /></MemoryRouter>);
 
     await waitFor(() => expect(dataSourceApi.list).toHaveBeenCalled());
+    expect(screen.getByText('还没有数据源，请先添加一个数据源')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /添加数据源/ })).toHaveLength(2);
   });
 
@@ -102,5 +103,18 @@ describe('DataSourceList permissions', () => {
     expect(screen.getByText('CSV')).toBeInTheDocument();
     expect(screen.queryByText('点击检测')).not.toBeInTheDocument();
     expect(document.querySelector('.anticon-upload')).toBeInTheDocument();
+  });
+
+  it('requests the next page from the server instead of paginating one response locally', async () => {
+    const user = userEvent.setup();
+    vi.mocked(dataSourceApi.list).mockResolvedValue({
+      data: { items: [], pagination: { page: 1, pageSize: 20, total: 21, totalPages: 2 } },
+    } as any);
+
+    render(<MemoryRouter><DataSourceList /></MemoryRouter>);
+
+    await waitFor(() => expect(dataSourceApi.list).toHaveBeenCalledWith({ page: 1, pageSize: 20 }));
+    await user.click(screen.getByTitle('2'));
+    await waitFor(() => expect(dataSourceApi.list).toHaveBeenCalledWith({ page: 2, pageSize: 20 }));
   });
 });

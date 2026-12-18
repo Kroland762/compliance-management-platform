@@ -51,7 +51,7 @@ const RESOURCE_LABELS: Record<string, string> = {
 const ACTION_LABELS: Record<string, string> = {
   create: '创建', read: '查看', update: '更新', delete: '删除',
   submit: '提交', return: '退回', export: '导出', sync: '同步',
-  toggle: '启/停', execute: '执行', publish: '发布', cancel: '取消',
+  approve: '计划审批', approve_publish: '发布审批', approve_report: '报告审批', toggle: '启/停', execute: '执行', publish: '发布', cancel: '取消',
   answer: '填写', claim: '认领', review: '复核', triage: '分级',
   remediate: '整改', escalate: '升级风险', verify: '验证', close: '关闭',
   accept: '接受', confirm: '确认', assign: '分配', archive: '归档', link: '关联',
@@ -68,6 +68,7 @@ const SCOPE_LABELS: Record<string, string> = {
 
 export default function RoleManagement() {
   const { message } = App.useApp();
+  const tenant = useAuthStore(s => s.selectedTenant?.name);
   const user = useAuthStore(s => s.user);
   const isAdmin = user?.permissions?.users?.includes('create');
   const [roles, setRoles] = useState<Role[]>([]);
@@ -205,8 +206,7 @@ export default function RoleManagement() {
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 24 }}>
-        <div>
-        </div>
+        <Typography.Text strong>当前租户 · {tenant}</Typography.Text>
         {isAdmin && (
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate} style={{ borderRadius: 10, height: 40 }}>
             新建角色
@@ -233,6 +233,7 @@ export default function RoleManagement() {
         destroyOnClose
         style={{ top: 20 }}
       >
+        <p>当前租户 · {tenant}</p>
         <Form form={form} layout="vertical" style={{ maxHeight: '60vh', overflow: 'auto', paddingRight: 4 }}>
           <Form.Item name="name" label="角色名称" rules={[{ required: true, message: '请输入角色名称' }]}>
             <Input placeholder="例如：只读审计员" />

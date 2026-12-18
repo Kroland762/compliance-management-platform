@@ -1,0 +1,26 @@
+.score-grid {
+  display: grid;
+  grid-template-columns: 1.35fr repeat(5, minmax(0,1fr));
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  text-align: center;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.score-grid button {
+  min-height: 39px;
+  border-radius: 6px;
+  border: 0;
+  font-size: 15px; font-weight: 600;
+  cursor: pointer;
+}
+.score-grid button:disabled { cursor: default; opacity: 1; }
+.score-grid button[aria-pressed="true"], .score-grid button:enabled:hover { box-shadow: inset 0 0 0 3px #1547ac; }
+.score-grid .low { background: #d9f5e8; color: #125339; }
+.score-grid .medium { background: #fff0be; color: #785000; }
+.score-grid .high { background: #ffd8be; color: #8b3007; }
+.score-grid .critical { background: #ae2649; color: white; }
+.score-stages, .score-labels { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.score-stages > * { flex: 1 1 148px; overflow-wrap: anywhere; }
+.score-labels label { flex: 1 1 92px; }

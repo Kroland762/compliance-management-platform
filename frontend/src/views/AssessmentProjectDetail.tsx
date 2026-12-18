@@ -1,3 +1,5 @@
+import { Links } from '../modules/workspace/Links';
+import { Apply, useGoverned } from '../modules/assessment/Governance';
 import { useEffect, useState } from 'react';
 import { Alert, Breadcrumb, Button, Card, Descriptions, Empty, Progress, Result, Skeleton, Space, Table, Tabs, Tag, Typography, message } from 'antd';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -14,10 +16,15 @@ export default function AssessmentProjectDetail() {
   const [params, setParams] = useSearchParams();
   const can = useAuthStore((state) => state.hasPermission);
   const [task, setTask] = useState<any>();
+  const governed=useGoverned(task?.createdAt);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [secondaryWarnings, setSecondaryWarnings] = useState<string[]>([]);
   const [assets, setAssets] = useState<any[]>([]);
+  const [totals,setTotals]=useState<Record<string,number>>({});
+  const page=(key:string)=>Math.max(1,Number(params.get(key))||1);
+  const pager=(key:string)=>({current:page(key),pageSize:20,total:totals[key]||0,showSizeChanger:false,
+    onChange:(n:number)=>setParams({...Object.fromEntries(params),[key]:String(n)})});
   const [risks, setRisks] = useState<any[]>([]);
   const [actions, setActions] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
@@ -53,19 +60,27 @@ export default function AssessmentProjectDetail() {
     ];
     if (can('risks', 'read')) requests.push({
       label: '风险',
-      request: apiClient.get('/risks', { params: { taskId: id, pageSize: 100 } }),
-      apply: (response) => setRisks(response.data?.items || []),
+      request: apiClient.get('/risks', { params: { taskId: id, page:page('risks'),pageSize:20 } }),
+      apply: (response) => {
+        setRisks(response.data?.items || []);
+        setTotals(prev=>({...prev,risks:response.data?.pagination?.total || 0}));
+      },
     });
     if (can('remediation_actions', 'read')) requests.push({
       label: '整改行动',
-      request: apiClient.get('/remediation-actions', { params: { pageSize: 100 } }),
-      apply: (response) => setActions((response.data?.items || []).filter((action: any) =>
-        [...(action.findingLinks || []).map((link: any) => link.finding?.taskId), ...(action.riskLinks || []).map((link: any) => link.risk?.taskId)].includes(id))),
+      request: apiClient.get('/remediation-actions', { params: { taskId: id, page:page('actions'),pageSize:20 } }),
+      apply: (response) => {
+        setActions(response.data?.items || []);
+        setTotals(prev=>({...prev,actions:response.data?.pagination?.total || 0}));
+      },
     });
     if (can('audit_logs', 'read')) requests.push({
       label: '操作记录',
-      request: apiClient.get('/audit-logs', { params: { resourceId: id, pageSize: 100 } }),
-      apply: (response) => setLogs(response.data?.items || []),
+      request: apiClient.get('/audit-logs', { params: { resourceId: id, page:page('logs'),pageSize:20 } }),
+      apply: (response) => {
+        setLogs(response.data?.items || []);
+        setTotals(prev=>({...prev,logs:response.data?.pagination?.total || 0}));
+      },
     });
 
     const results = await Promise.allSettled(requests.map((item) => item.request));
@@ -78,7 +93,7 @@ export default function AssessmentProjectDetail() {
   };
   useEffect(() => {
     void load();
-  }, [id]);
+  }, [id,params.get('risks'),params.get('actions'),params.get('logs')]);
 
   const saveAuditors = async () => {
     try { await apiClient.put(`/tasks/${id}/auditors`, { auditorUserIds: auditorIds }); message.success('审计员池已更新'); await load(); }
@@ -118,7 +133,11 @@ export default function AssessmentProjectDetail() {
       {breadcrumb}
       <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
         <div><Typography.Title level={3} style={{ margin: 0 }}>{task.name}</Typography.Title><Space><Tag color={status.color}>{status.text}</Tag><Typography.Text type="secondary">{task.template?.name}</Typography.Text></Space></div>
-        <Space>{can('tasks', 'update') && task.status === 'pending_closure' && <Button type="primary" onClick={close}>关闭评估</Button>}<Button onClick={() => navigate('/assessments')}>返回项目列表</Button></Space>
+        <Space wrap>
+        <Links type="task" id={task.id}/>
+        {governed && can('tasks','publish') && task.status==='preparing' && <Apply kind="publish" id={task.id}/>}
+        {governed && can('tasks','update') && can('export','create') && ['pending_closure','closed'].includes(task.status) && <Apply correction={task.status==='closed'} kind="report"  id={task.id}/>}
+        {!governed && can('tasks', 'update') && task.status === 'pending_closure' && <Button type="primary" onClick={close}>关闭评估</Button>}<Button onClick={() => navigate('/assessments')}>返回项目列表</Button></Space>
       </Space>
       {secondaryWarnings.length > 0 && (
         <Alert
@@ -147,10 +166,10 @@ export default function AssessmentProjectDetail() {
         { key: 'units', label: '评估表', children: <Card><Typography.Paragraph>在同一张评估表中逐行填写；每个控制项默认关联项目全部资产，也可在提交前调整或拆分。</Typography.Paragraph><Button type="primary" onClick={() => navigate(`/assessments/${id}/workbench`)}>进入评估表</Button></Card> },
         { key: 'findings', label: `不符合项 ${task.progress?.findings || 0}`, children: can('findings', 'read') ? <Findings taskId={id} /> : <Typography.Text type="secondary">无查看权限</Typography.Text> },
         { key: 'governance', label: '风险与整改', children: <Space direction="vertical" style={{ width: '100%' }} size={18}>
-          <Typography.Title level={5}>风险</Typography.Title><Table rowKey="id" dataSource={risks} locale={{ emptyText: '暂无风险' }} columns={[{ title: '编号', dataIndex: 'code', render: (value: string, risk: any) => <Link to={`/risks/${risk.id}`}>{value}</Link> }, { title: '风险', dataIndex: 'title' }, { title: '状态', dataIndex: 'status' }]} />
-          <Typography.Title level={5}>整改行动</Typography.Title><Table rowKey="id" dataSource={actions} locale={{ emptyText: '暂无整改行动' }} columns={[{ title: '编号', dataIndex: 'code' }, { title: '整改行动', dataIndex: 'title' }, { title: '状态', dataIndex: 'status' }]} />
+          <Typography.Title level={5}>风险</Typography.Title><Table rowKey="id" pagination={pager('risks')} dataSource={risks} locale={{ emptyText: '暂无风险' }} columns={[{ title: '编号', dataIndex: 'code', render: (value: string, risk: any) => <Link to={`/risks/${risk.id}`}>{value}</Link> }, { title: '风险', dataIndex: 'title' }, { title: '状态', dataIndex: 'status' }]} />
+          <Typography.Title level={5}>整改行动</Typography.Title><Table rowKey="id" pagination={pager('actions')} dataSource={actions} locale={{ emptyText: '暂无整改行动' }} columns={[{ title: '编号', dataIndex: 'code',render:(code:string,a:any)=><Link to={'/remediation-actions/'+a.id}>{code}</Link> }, { title: '整改行动', dataIndex: 'title' }, { title: '状态', dataIndex: 'status' }]} />
         </Space> },
-        { key: 'logs', label: '操作记录', children: can('audit_logs', 'read') ? <Table rowKey="id" dataSource={logs} locale={{ emptyText: '暂无操作记录' }} columns={[
+        { key: 'logs', label: '操作记录', children: can('audit_logs', 'read') ? <Table rowKey="id" pagination={pager('logs')} dataSource={logs} locale={{ emptyText: '暂无操作记录' }} columns={[
           { title: '时间', dataIndex: 'createdAt', render: (value) => new Date(value).toLocaleString('zh-CN') }, { title: '操作', dataIndex: 'operationType' }, { title: '说明', dataIndex: 'operationDetails' },
         ]} /> : <Typography.Text type="secondary">无查看权限</Typography.Text> },
       ]} />

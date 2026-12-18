@@ -1,0 +1,30 @@
+.risk-dash { display: grid; gap: 18px; font-variant-numeric: tabular-nums; }
+.risk-dash header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.risk-dash a { color: #242832; }
+.risk-dash a:hover { color: #125ec2; }
+.risk-metrics, .risk-grid { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.risk-metrics { grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); }
+.risk-metrics a { display: grid; grid-template-columns: 1fr auto; align-items: center; padding: 16px; border-radius: 14px; border: 1px solid #e9eaef; background: white; }
+.risk-metrics a:hover { border-color: #78aaff; }
+.risk-metrics span { color: #5c6370; font-size: 13px; }
+.risk-metrics strong { font-size: 30px; margin-top: 8px; }
+.risk-metrics .attention { color: #c0382b; }
+.risk-groups { max-height: 244px; overflow: auto; }
+.risk-groups a { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 9px 4px; overflow-wrap: anywhere; }
+.risk-track { grid-column: 1 / -1; background: #eff2f6; }
+.risk-track, .risk-track i { display: block; height: 7px; border-radius: 4px; }
+.risk-key { color: #245eba; font-size: 13px; }
+.risk-key span { color: #157767; }
+.risk-trend { display: flex; overflow-x: auto; padding-top: 12px; }
+.risk-trend > div { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr auto; flex: 1; gap: 5px; align-items: end; text-align: center; min-width: 36px; }
+.risk-trend a { font-size: 12px; padding: 0 1px; }
+.risk-trend a:hover i { opacity: .75; }
+.risk-trend i { display: block; background: #407de0; max-width: 26px; margin: 5px auto 0; border-radius: 4px 4px 0 0; }
+.risk-trend a + a i { background: #239783; }
+.risk-trend small { grid-column: 1 / -1; color: #626975; }
+@media (max-width: 970px) {
+  .risk-grid { grid-template-columns: minmax(0, 1fr); }
+  .risk-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .risk-metrics a { padding: 12px; }
+  .risk-dash { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,3 +1,7 @@
+import {Origin,checkOrigin,attachOrigin,linkedIds} from './risk-identification.service';
+import {sql} from './workflow-policy';
+import { latestAssessments } from './risk-scoring.service';
+import { dashboardFilters, reviewDay } from './risk-dashboard.service';
 import { Op, QueryTypes } from 'sequelize';
 import sequelize from '../config/database';
 import { getTenantStore } from '../middlewares/tenant';
@@ -56,6 +60,7 @@ interface AffectedAssetInput {
 }
 
 interface CreateRiskInput {
+  origin?: Origin;
   taskId?: string | null;
   creationMode?: unknown;
   discoverySource?: RiskDiscoverySource;
@@ -144,6 +149,7 @@ class RiskDomainService {
   private attachActors(row: RiskRecord, maps: Awaited<ReturnType<RiskDomainService['actorMap']>>) {
     return {
       ...row.toJSON(),
+      acceptanceExpired:row.status===RiskLifecycleStatus.ACCEPTED && !!row.reviewDueDate && String(row.reviewDueDate)<reviewDay(),
       ownerDepartment: { id: row.ownerDepartmentId, name: maps.departments.get(row.ownerDepartmentId) || '未知部门' },
       owner: { id: row.ownerUserId, displayName: maps.members.get(row.ownerUserId) || '未知成员' },
       reviewer: row.reviewerUserId
@@ -257,10 +263,10 @@ class RiskDomainService {
     }
   }
 
-  async list(query: Record<string, unknown>, user: RequestUser) {
-    const { page, pageSize } = parsePagination(query as any);
+  async listWhere(query: Record<string, unknown>, user: RequestUser) {
     const accessWhere = await objectAccessService.riskScope(user);
-    const where: any = { [Op.and]: [accessWhere] };
+    const where: any = { [Op.and]: [accessWhere, ...dashboardFilters(query)] };
+    if (query.source || query.sourceId) where[Op.and].push({id:{[Op.in]:await linkedIds(query.source,query.sourceId,user)}});
     if (query.status) where.status = query.status;
     if (query.riskLevel) where.riskLevel = query.riskLevel;
     if (query.treatmentStrategy) where.treatmentStrategy = query.treatmentStrategy;
@@ -283,9 +289,15 @@ class RiskDomainService {
       { code: { [Op.iLike]: `%${query.keyword}%` } },
       { title: { [Op.iLike]: `%${query.keyword}%` } },
     ] });
+    return where;
+  }
+
+  async list(query: Record<string, unknown>, user: RequestUser) {
+    const { page, pageSize } = parsePagination(query as any);
+    const where = await this.listWhere(query, user);
     const { rows, count } = await RiskRecord.findAndCountAll({
       where,
-      order: [['identifiedAt', 'DESC']],
+      order: [['identifiedAt', 'DESC'], ['id', 'ASC']],
       limit: pageSize,
       offset: (page - 1) * pageSize,
     });
@@ -297,10 +309,12 @@ class RiskDomainService {
       RiskFindingLink.findAll({ where: { riskId: { [Op.in]: ids } }, include: [{ association: 'finding' }] }),
     ]) : [[], [], [], []];
     const attach = <T extends { riskId: string }>(riskId: string, values: T[]) => values.filter((value) => value.riskId === riskId);
+    const assessments = await latestAssessments(ids);
     const actorMaps = await this.actorMap(rows);
     return {
       items: rows.map((row) => ({
         ...this.attachActors(row, actorMaps),
+        latestAssessment: assessments.get(row.id) ?? null,
         sources: attach(row.id, sources as RiskSource[]),
         affectedAssets: attach(row.id, affectedAssets as RiskAffectedAsset[]),
         actionLinks: attach(row.id, actionLinks as RiskActionLink[]),
@@ -323,7 +337,9 @@ class RiskDomainService {
     ]);
     const actors = await this.actorMap([risk]);
     const task = risk.taskId ? await AuditTask.findByPk(risk.taskId, { attributes: ['id', 'name', 'assessmentTarget'] }) : null;
-    return { ...this.attachActors(risk, actors), task, sources, affectedAssets, actionLinks, findingLinks };
+    const canAssess = !!user.permissions?.risks?.includes('update') &&
+      !!(await RiskRecord.findOne({ attributes: ['id'], where: { [Op.and]: [{ id }, await objectAccessService.riskScope(user, 'update')] } }));
+    return { ...this.attachActors(risk, actors), task, sources, affectedAssets, actionLinks, findingLinks, canAssess };
   }
 
   async create(input: CreateRiskInput, user: RequestUser, rawIdempotencyKey?: string) {
@@ -344,6 +360,11 @@ class RiskDomainService {
     const isEvaluation = hasTask || hasSources;
     if (hasTask !== hasSources) {
       throw new AppError(400, 'VALIDATION_ERROR', '评估风险必须同时提供 taskId 和 sources，人工风险两者都不能提供');
+    }
+    if (input.origin !== undefined) {
+      await checkOrigin(input.origin,user);
+      if (isEvaluation || input.discoverySource !== (input.origin.source==='problem'?'internal_audit':'other'))
+        throw new AppError(400,'VALIDATION_ERROR','登记来源与业务记录不一致');
     }
     if (isEvaluation) {
       if (input.discoverySource && input.discoverySource !== RiskDiscoverySource.COMPLIANCE_ASSESSMENT) {
@@ -407,6 +428,7 @@ class RiskDomainService {
           dueDate: input.dueDate || null,
           status: RiskLifecycleStatus.PENDING_CONFIRMATION,
         }, { transaction });
+        if(input.origin) await attachOrigin(input.origin,created.id,user,transaction);
         if (isEvaluation) {
           await this.synchronizeSources(created, input.sources!, user, transaction);
         }
@@ -422,7 +444,7 @@ class RiskDomainService {
           operationType: OperationType.CREATE,
           resourceType: 'risk',
           resourceId: created.id,
-          operationDetails: `创建风险 ${created.code}`,
+          operationDetails: `创建风险 ${created.code}` + (input.origin ? ` 关联 ${input.origin.source} ${input.origin.sourceId}` : ""),
           success: true,
           departmentId: created.ownerDepartmentId,
         }, transaction);
@@ -834,16 +856,17 @@ class RiskDomainService {
     reviewDueDate: Date,
     user: RequestUser,
     expectedLockVersion: number,
+    tx?: import("sequelize").Transaction,
   ) {
     await objectAccessService.riskOrNotFound(id, user, 'accept');
     if (!reason?.trim() || !reviewDueDate) {
       throw new AppError(400, 'VALIDATION_ERROR', '接受原因和复查日期必填');
     }
-    const risk = await sequelize.transaction(async (transaction) => {
+    const apply = async (transaction: import("sequelize").Transaction) => {
       const risk = await RiskRecord.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
       if (!risk) throw new AppError(404, 'NOT_FOUND', '风险记录不存在');
       assertLockVersion(risk.lockVersion, expectedLockVersion);
-      if (![RiskLifecycleStatus.OPEN, RiskLifecycleStatus.REMEDIATING].includes(risk.status)) {
+      if (![RiskLifecycleStatus.OPEN, RiskLifecycleStatus.REMEDIATING, RiskLifecycleStatus.ACCEPTED].includes(risk.status)) {
         throw new AppError(409, 'CONFLICT', '当前风险状态不能接受');
       }
       await risk.update({
@@ -866,41 +889,17 @@ class RiskDomainService {
         success: true,
         departmentId: risk.ownerDepartmentId,
       }, transaction);
+      const scheduler = (await import('./account/cronScheduler.service')).default;
+      await scheduler.registerResourceJob('risk_review', risk.id, '0 9 * * *',transaction);
       return risk;
-    });
-    const scheduler = (await import('./account/cronScheduler.service')).default;
-    await scheduler.registerResourceJob('risk_review', risk.id, '0 9 * * *');
-    return risk;
+    };
+    return tx ? apply(tx) : sequelize.transaction(apply);
   }
 
-  async sendAcceptedRiskReviewReminder(id: string): Promise<{ disableSchedule: boolean }> {
-    const risk = await RiskRecord.findByPk(id);
-    if (!risk || risk.status !== RiskLifecycleStatus.ACCEPTED || !risk.reviewDueDate) {
-      return { disableSchedule: true };
-    }
-    const due = new Date(risk.reviewDueDate);
-    const today = new Date();
-    due.setHours(0, 0, 0, 0);
-    today.setHours(0, 0, 0, 0);
-    if (due.getTime() > today.getTime()) return { disableSchedule: false };
-    await notificationService.create({
-      userId: risk.ownerUserId,
-      taskId: risk.taskId,
-      type: NotificationType.RISK_REVIEW_DUE,
-      title: '已接受风险到期复查',
-      content: `${risk.code} ${risk.title} 已到复查日期，请重新确认处置结论`,
-    });
-    await auditLogService.log({
-      userId: risk.ownerUserId,
-      operationType: OperationType.CREATE,
-      resourceType: 'risk_review_reminder',
-      resourceId: risk.id,
-      operationDetails: `发送已接受风险 ${risk.code} 的到期复查提醒`,
-      success: true,
-      departmentId: risk.ownerDepartmentId,
-    });
-    return { disableSchedule: true };
+  async sendAcceptedRiskReviewReminder(id: string) {
+    return (await import('./risk-review.service')).remind(id);
   }
+
 
   async close(
     id: string,
@@ -974,6 +973,7 @@ class RiskDomainService {
         order: [['id', 'ASC']], transaction, lock: transaction.LOCK.UPDATE,
       });
       const sources = await RiskSource.findAll({ where: { riskId: id }, transaction });
+      const origins=await sql('DELETE FROM #.business_links WHERE risk_id=$1 RETURNING dossier_id,problem_id',[id],transaction);
       const sourceSummary = risk.creationMode === RiskCreationMode.MANUAL
         ? { discoverySource: risk.discoverySource, detail: risk.discoverySourceDetail, reference: risk.sourceReference }
         : { taskId: risk.taskId, evaluationIds: sources.map((source) => source.controlEvaluationId) };
@@ -992,7 +992,7 @@ class RiskDomainService {
         resourceType: 'risk',
         resourceId: id,
         operationDetails: `删除待确认风险 ${risk.code}`,
-        relatedResourceIds: { sourceSummary },
+        relatedResourceIds: { sourceSummary, origins },
         success: true,
         departmentId: risk.ownerDepartmentId,
       }, transaction);

@@ -13,7 +13,7 @@ async function login(page: any, username: string, password: string) {
   if (/\/tenants$/.test(page.url())) {
     const targetTenant = process.env.E2E_MUTATION_TENANT_SLUG;
     const rowName = targetTenant
-      ? new RegExp(targetTenant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      ? `(${targetTenant})`
       : /默认租户/;
     await page.getByRole('row', { name: rowName }).getByRole('button', { name: '查看用户' }).click();
   } else if (/\/tenant-select$/.test(page.url())) {
@@ -36,10 +36,20 @@ test('administrator can navigate account audit, filter, export and configure sch
     page.getByRole('button', { name: /查\s*询/ }).click(),
   ]);
   expect(listResponse.ok()).toBeTruthy();
+  await expect(page.getByRole('navigation', {name:'当前位置'})).toContainText('账户审计 / 问题');
+  await expect(page).toHaveURL(/search=nonexistent-account/);
+  await page.getByRole('button', {name:'风险管理', exact:true}).click();
+  await page.getByRole('menuitem', {name:/风险识别/}).click();
+  await expect(page.getByRole('heading', {name:'风险识别'})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', {name:'风险驾驶舱'})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByPlaceholder('搜索账户或描述')).toHaveValue('nonexistent-account');
   const [exportResponse] = await Promise.all([
     page.waitForResponse((response) => response.url().includes('/api/account/problems/export/data')),
     page.getByRole('button', { name: /导出/ }).click(),
   ]);
+  expect(exportResponse.url()).toContain('search=nonexistent-account');
   expect(exportResponse.headers()['content-type']).toContain('text/csv');
 
   await page.goto('/account-audit/tasks');

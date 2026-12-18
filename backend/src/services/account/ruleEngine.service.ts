@@ -1,8 +1,9 @@
 import { Op } from 'sequelize';
-import { AuditRule, RuleType, Severity, AccountData, AccountAuditTask } from '../../models/account';
+import { AuditRule, RuleType, Severity, AccountData, AccountAuditTask, DataTier } from '../../models/account';
 import auditLogService from '../audit-log.service';
 import { OperationType } from '../../models';
 import { parsePagination, pagination } from '../../utils/pagination';
+import { buildBuiltinConditionLogic } from './builtinRules';
 
 interface ListQuery {
   page?: number;
@@ -81,19 +82,15 @@ class RuleEngineService {
     const rule = await AuditRule.findByPk(id);
     if (!rule) throw new Error('审计规则不存在');
 
-    if (paramsConfig !== undefined && paramsConfig !== null && typeof paramsConfig !== 'object') {
+    if (rule.ruleType !== RuleType.BUILTIN || !rule.builtinKey) {
+      throw new Error('仅内置规则可修改内置参数');
+    }
+    if (!paramsConfig || typeof paramsConfig !== 'object' || Array.isArray(paramsConfig)) {
       throw new Error('paramsConfig 必须是一个有效的 JSON 对象');
     }
-
-    await rule.update({ paramsConfig: paramsConfig as any });
-
-    // 如果规则有 builtinKey，根据新参数重新构建 conditionLogic
-    if (rule.builtinKey && paramsConfig) {
-      const rebuilt = this.buildBuiltinConditionLogic(rule.builtinKey, paramsConfig);
-      if (rebuilt) {
-        await rule.update({ conditionLogic: rebuilt });
-      }
-    }
+    const rebuilt = buildBuiltinConditionLogic(rule.builtinKey, paramsConfig as Record<string, unknown>);
+    if (!rebuilt) throw new Error('未知的内置规则');
+    await rule.update({ paramsConfig, conditionLogic: rebuilt });
 
     const reloaded = await rule.reload();
 
@@ -109,57 +106,6 @@ class RuleEngineService {
     }
 
     return reloaded.toJSON();
-  }
-
-  /**
-   * 根据 builtinKey 和 paramsConfig 重新构建 conditionLogic
-   */
-  private buildBuiltinConditionLogic(builtinKey: string, paramsConfig: any): object | null {
-    switch (builtinKey) {
-      case 'LONG_INACTIVE': {
-        const days = paramsConfig.days ?? 180;
-        return {
-          operator: 'AND',
-          conditions: [
-            { field: 'lastLoginTime', operator: 'lt_days', value: days },
-            { field: 'accountStatus', operator: 'neq', value: 'disabled' },
-          ],
-        };
-      }
-      case 'NO_MFA': {
-        return {
-          operator: 'AND',
-          conditions: [
-            { field: 'mfaEnabled', operator: 'not_true' },
-          ],
-        };
-      }
-      case 'HIGH_PRIV_NO_MFA': {
-        return {
-          operator: 'AND',
-          conditions: [
-            { field: 'mfaEnabled', operator: 'not_true' },
-            {
-              operator: 'OR',
-              conditions: [
-                { field: 'accountPermission', operator: 'contains_any', value: ['admin', 'root', 'superadmin', 'owner'] },
-              ],
-            },
-          ],
-        };
-      }
-      case 'ABNORMAL_CREATE_TIME': {
-        return {
-          operator: 'AND',
-          conditions: [
-            { field: 'createdTime', operator: 'lt_date', value: '2023-01-01' },
-            { field: 'lastLoginTime', operator: 'is_not_null' },
-          ],
-        };
-      }
-      default:
-        return null;
-    }
   }
 
   private async linkedTasks(ruleIds: string[]): Promise<Map<string, string[]>> {
@@ -179,9 +125,7 @@ class RuleEngineService {
    * 创建自定义规则
    */
   async createRule(data: CreateRuleInput, userId?: string) {
-    if (!data.conditionLogic || typeof data.conditionLogic !== 'object') {
-      throw new Error('conditionLogic 必须是一个有效的逻辑表达式对象');
-    }
+    this.validateConditionNode(data.conditionLogic);
 
     const rule = await AuditRule.create({
       name: data.name,
@@ -223,6 +167,7 @@ class RuleEngineService {
       if (rule.ruleType === RuleType.BUILTIN) {
         throw new Error('内置规则的 conditionLogic 不可修改');
       }
+      this.validateConditionNode(data.conditionLogic);
       updates.conditionLogic = data.conditionLogic;
     }
 
@@ -352,11 +297,26 @@ class RuleEngineService {
    * { field, operator, value }  叶子节点
    */
   async evaluateRule(accountData: Record<string, any>, rule: { conditionLogic: any; severity?: string }): Promise<{ matched: boolean; details?: string }> {
-    try {
-      const matched = this.evaluateConditionNode(accountData, rule.conditionLogic);
-      return { matched, details: matched ? `触发规则，严重级别: ${rule.severity || 'N/A'}` : undefined };
-    } catch (error: any) {
-      return { matched: false, details: `评估错误: ${error.message}` };
+    this.validateConditionNode(rule.conditionLogic);
+    const matched = this.evaluateConditionNode(accountData, rule.conditionLogic);
+    return { matched, details: matched ? `触发规则，严重级别: ${rule.severity || 'N/A'}` : undefined };
+  }
+
+  private validateConditionNode(node: any): void {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) {
+      throw new Error('无效的规则条件');
+    }
+    if (node.conditions !== undefined) {
+      if (!Array.isArray(node.conditions) || node.conditions.length === 0 ||
+          typeof node.operator !== 'string' || !['AND', 'OR'].includes(node.operator.toUpperCase())) {
+        throw new Error('无效的规则条件组合');
+      }
+      node.conditions.forEach((child: any) => this.validateConditionNode(child));
+      return;
+    }
+    if (typeof node.field !== 'string' || !node.field.trim() ||
+        typeof node.operator !== 'string' || !this.operators[node.operator]) {
+      throw new Error('无效的规则条件或运算符');
     }
   }
 
@@ -364,12 +324,15 @@ class RuleEngineService {
    * 递归评估条件节点
    */
   private evaluateConditionNode(accountData: Record<string, any>, node: any): boolean {
-    if (!node || typeof node !== 'object') {
-      return false;
+    if (!node || typeof node !== 'object' || Array.isArray(node)) {
+      throw new Error('无效的规则条件');
     }
 
     // 逻辑组合节点: { operator: 'AND'|'OR', conditions: [...] }
-    if (node.operator && node.conditions) {
+    if (node.conditions !== undefined) {
+      if (!Array.isArray(node.conditions) || node.conditions.length === 0 || typeof node.operator !== 'string') {
+        throw new Error('无效的规则条件组合');
+      }
       const op = node.operator.toUpperCase();
       if (op === 'AND') {
         return node.conditions.every((c: any) => this.evaluateConditionNode(accountData, c));
@@ -377,7 +340,7 @@ class RuleEngineService {
       if (op === 'OR') {
         return node.conditions.some((c: any) => this.evaluateConditionNode(accountData, c));
       }
-      return false;
+      throw new Error(`不支持的逻辑运算符: ${node.operator}`);
     }
 
     // 叶子节点: { field, operator, value?, valueKey?, logic? }
@@ -398,7 +361,7 @@ class RuleEngineService {
       return opFn(fieldValue, paramValue);
     }
 
-    return false;
+    throw new Error('无效的规则条件');
   }
 
   /**
@@ -410,6 +373,7 @@ class RuleEngineService {
       where: {
         accountId: { [Op.in]: accountIds },
         ...(sourceId ? { sourceId } : {}),
+        dataTier: DataTier.HOT,
       },
       attributes: ['id', 'accountId', 'accountName', 'mfaEnabled', 'accountPermission', 'createdTime', 'lastLoginTime', 'accountStatus', 'customFields', 'sourceRawData'],
     });
@@ -421,6 +385,7 @@ class RuleEngineService {
 
     const results: Array<{
       accountId: string;
+      accountName: string | null;
       accountDataId: string;
       ruleId: string;
       ruleName: string;
@@ -440,6 +405,7 @@ class RuleEngineService {
 
         results.push({
           accountId: accData.accountId,
+          accountName: accData.accountName,
           accountDataId: accData.id,
           ruleId: rule.id,
           ruleName: rule.name,

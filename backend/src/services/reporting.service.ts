@@ -148,9 +148,9 @@ class ReportingService {
           status: { [Op.notIn]: [FindingStatus.RESOLVED, FindingStatus.CANCELLED] },
         },
       }) : 0,
-      (can('evaluations', 'read') || can('remediation_actions', 'read'))
-        ? workItemService.list(user)
-        : { counts: { fill: 0, review: 0, remediate: 0, verify: 0 } },
+      (can('evaluations', 'read') || can('remediation_actions', 'read') || can('risks', 'confirm') || can('risks', 'verify'))
+        ? workItemService.counts(user)
+        : { fill: 0, review: 0, remediate: 0, verify: 0, riskConfirm: 0 },
     ]);
 
     const riskLevelMap: Record<string, number> = {};
@@ -192,7 +192,7 @@ class ReportingService {
         assessmentCompletionRate: evaluationTotal ? Math.round(evaluationReviewed / evaluationTotal * 10000) / 100 : 0,
         qualifications: qualificationStatus.total,
         openFindings,
-        workItems: workItems.counts,
+        workItems,
       },
       taskPie: [
         ['准备中', TaskStatus.PREPARING, '#8E8E93'],

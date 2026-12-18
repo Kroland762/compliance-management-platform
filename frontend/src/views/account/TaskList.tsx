@@ -18,26 +18,38 @@ export default function TaskList() {
   const navigate = useNavigate();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [keyword, setKeyword] = useState('');
+  const [search, setSearch] = useState('');
   const [executing, setExecuting] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<any>(null);
 
   const fetchTasks = () => {
     setLoading(true);
-    const params: any = {};
+    const params: any = { page, pageSize };
     if (statusFilter) params.status = statusFilter;
-    if (keyword) params.search = keyword;
+    if (search) params.search = search;
     taskApi.list(params)
-      .then((res: any) => setTasks(res.data?.items || []))
+      .then((res: any) => {
+        setTasks(res.data?.items || []);
+        setTotal(res.data?.pagination?.total || 0);
+      })
       .catch(() => message.error('获取任务列表失败'))
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { fetchTasks(); }, [statusFilter]);
+  useEffect(() => { fetchTasks(); }, [statusFilter, search, page, pageSize]);
 
-  const handleSearch = () => fetchTasks();
+  const handleSearch = () => {
+    const nextSearch = keyword.trim();
+    setPage(1);
+    if (search === nextSearch && page === 1) fetchTasks();
+    else setSearch(nextSearch);
+  };
 
   const handleExecute = async (id: string) => {
     setExecuting(id);
@@ -56,7 +68,8 @@ export default function TaskList() {
     try {
       await taskApi.delete(id);
       message.success('任务已删除');
-      fetchTasks();
+      if (page > 1 && tasks.length === 1) setPage(page - 1);
+      else fetchTasks();
     } catch (err: any) {
       message.error(getApiErrorMessage(err, '删除失败'));
     }
@@ -124,7 +137,7 @@ export default function TaskList() {
           <Select
             placeholder="状态"
             value={statusFilter || undefined}
-            onChange={v => setStatusFilter(v || '')}
+            onChange={v => { setStatusFilter(v || ''); setPage(1); }}
             allowClear
             style={{ width: 110 }}
             options={[
@@ -140,7 +153,15 @@ export default function TaskList() {
         </div>
       </div>
 
-      <Table columns={columns} dataSource={tasks} rowKey="id" loading={loading} scroll={{ x: 1050 }} size="small" />
+      <Table columns={columns} dataSource={tasks} rowKey="id" loading={loading} scroll={{ x: 1050 }} size="small"
+        pagination={{
+          current: page, pageSize, total, showSizeChanger: true,
+          showTotal: (count) => `共 ${count} 条`,
+          onChange: (nextPage, nextPageSize) => {
+            setPage(nextPageSize === pageSize ? nextPage : 1);
+            setPageSize(nextPageSize);
+          },
+        }} />
 
       <TaskForm
         open={formOpen}

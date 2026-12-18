@@ -1,4 +1,5 @@
-import { Op } from 'sequelize';
+import { governed, fail } from './workflow-policy';
+import { Op, Transaction } from 'sequelize';
 import sequelize from '../config/database';
 import {
   AuditTask,
@@ -43,12 +44,13 @@ class TaskLifecycleService {
     });
   }
 
-  async closeAssessment(taskId: string, closedBy: string) {
-    return sequelize.transaction(async (transaction) => {
+  async closeAssessment(taskId: string, closedBy: string, approved?:Transaction) {
+    const close=async(transaction:Transaction)=>{
       const task = await AuditTask.findByPk(taskId, { transaction, lock: transaction.LOCK.UPDATE });
       if (!task) throw new Error('评估项目不存在');
       if (task.status === TaskStatus.CLOSED) return task;
       if (task.status !== TaskStatus.PENDING_CLOSURE) throw new Error('只有待闭环的评估项目可以关闭');
+      if(!approved && await governed(task.createdAt,transaction)) fail('请先提交报告审批');
       const unresolved = await Finding.count({
         where: { taskId, status: { [Op.notIn]: [FindingStatus.RESOLVED, FindingStatus.CANCELLED] } },
         transaction,
@@ -65,7 +67,8 @@ class TaskLifecycleService {
         departmentId: task.departmentId,
       }, transaction);
       return task;
-    });
+    };
+    return approved?close(approved):sequelize.transaction(close);
   }
 }
 

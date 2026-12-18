@@ -1,4 +1,6 @@
-import { useState, useEffect } from 'react';
+import dayjs from 'dayjs';
+import { useSearchParams } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
 import { Table, Button, Tag, Select, Typography, message, DatePicker, Input } from 'antd';
 import { ExportOutlined, SearchOutlined } from '@ant-design/icons';
 import { problemApi, type Problem } from '../../api/account';
@@ -12,56 +14,74 @@ const { RangePicker } = DatePicker;
 const severityColors: Record<string, string> = { HIGH: 'red', MEDIUM: 'orange', LOW: 'green' };
 const severityLabels: Record<string, string> = { HIGH: '高', MEDIUM: '中', LOW: '低' };
 const statusColors: Record<string, string> = { PENDING: 'red', PROCESSING: 'orange', RESOLVED: 'green', AUTO_RESOLVED: 'blue', FALSE_POSITIVE: 'default', IGNORED: 'default' };
-const statusLabels: Record<string, string> = { PENDING: '待处理', PROCESSING: '处理中', RESOLVED: '已解决', AUTO_RESOLVED: '自动修复', FALSE_POSITIVE: '误报', IGNORED: '已忽略' };
+const statusLabels: Record<string, string> = { PENDING: '待处理', PROCESSING: '处理中', RESOLVED: '已解决', AUTO_RESOLVED: '复查关闭', FALSE_POSITIVE: '误报', IGNORED: '已忽略' };
 
 export default function ProblemList() {
   const can = useAuthStore((state) => state.hasPermission);
   const [problems, setProblems] = useState<Problem[]>([]);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [query, setQuery] = useSearchParams();
+  const page = Math.max(1, parseInt(query.get('page') || '', 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, parseInt(query.get('pageSize') || '', 10) || 20));
+  const severityFilter = query.get('severity') || '';
+  const statusFilter = query.get('status') || '';
+  const ruleIdFilter = query.get('ruleId') || '';
+  const search = query.get('search') || '';
+  const from = query.get('dateFrom');
+  const to = query.get('dateTo');
+  const dateRange = from && to && dayjs(from).isValid() && dayjs(to).isValid() ? [from, to] : null;
+  const [keyword, setKeyword] = useState(search);
+  const latest = useRef(0);
+  const update = (fields: Record<string, string | number | undefined>) => {
+    const next = new URLSearchParams(query);
+    next.delete('page');
+    for (const [key, value] of Object.entries(fields)) {
+      if (value) next.set(key, String(value));
+      else next.delete(key);
+    }
+    setQuery(next, { replace: true });
+  };
 
-  // Filters
-  const [severityFilter, setSeverityFilter] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<string>('');
-  const [ruleIdFilter] = useState<string>('');
-  const [dateRange, setDateRange] = useState<[string, string] | null>(null);
-  const [keyword, setKeyword] = useState('');
-
-  // Selection
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Detail Drawer
   const [detailVisible, setDetailVisible] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
 
-  const fetchProblems = () => {
-    setLoading(true);
-    const params: any = { page, pageSize };
+  const filters = () => {
+    const params: Record<string, string> = {};
     if (severityFilter) params.severity = severityFilter;
     if (statusFilter) params.status = statusFilter;
     if (ruleIdFilter) params.ruleId = ruleIdFilter;
-    if (keyword) params.search = keyword;
+    if (search) params.search = search;
     if (dateRange) {
       params.dateFrom = dateRange[0];
       params.dateTo = dateRange[1];
     }
-    problemApi.list(params)
+    return params;
+  };
+
+  const fetchProblems = () => {
+    const request = ++latest.current;
+    setLoading(true);
+    problemApi.list({ ...filters(), page, pageSize })
       .then((res: any) => {
+        if (request !== latest.current) return;
         setProblems(res.data?.items || []);
         setTotal(res.data?.pagination?.total || 0);
       })
-      .catch(() => message.error('获取问题列表失败'))
-      .finally(() => setLoading(false));
+      .catch(() => request === latest.current && message.error('获取问题列表失败'))
+      .finally(() => { if (request === latest.current) setLoading(false); });
   };
 
-  useEffect(() => { fetchProblems(); }, [page, pageSize, severityFilter, statusFilter, ruleIdFilter]);
-
-  const handleSearch = () => {
-    setPage(1);
+  useEffect(() => {
+    setSelectedIds([]);
+    setKeyword(search);
     fetchProblems();
-  };
+    return () => { latest.current++; };
+  }, [query]);
+  const handleSearch = () => update({ search: keyword.trim() });
 
   const handleBulkUpdate = async (status: string) => {
     if (selectedIds.length === 0) {
@@ -80,11 +100,7 @@ export default function ProblemList() {
 
   const handleExport = async () => {
     try {
-      const params: any = {};
-      if (severityFilter) params.severity = severityFilter;
-      if (statusFilter) params.status = statusFilter;
-      if (dateRange) { params.dateFrom = dateRange[0]; params.dateTo = dateRange[1]; }
-      const res = await problemApi.export(params);
+      const res = await problemApi.export(filters());
       const url = window.URL.createObjectURL(new Blob([res as any], { type: 'text/csv;charset=utf-8' }));
       const a = document.createElement('a');
       a.href = url;
@@ -153,7 +169,7 @@ export default function ProblemList() {
           <Select
             placeholder="严重度"
             value={severityFilter || undefined}
-            onChange={v => { setSeverityFilter(v || ''); setPage(1); }}
+            onChange={v => { update({ severity: v, search: keyword.trim() }); }}
             allowClear
             style={{ width: 100 }}
             options={[
@@ -165,7 +181,7 @@ export default function ProblemList() {
           <Select
             placeholder="状态"
             value={statusFilter || undefined}
-            onChange={v => { setStatusFilter(v || ''); setPage(1); }}
+            onChange={v => { update({ status: v, search: keyword.trim() }); }}
             allowClear
             style={{ width: 110 }}
             options={[
@@ -179,13 +195,8 @@ export default function ProblemList() {
             size="middle"
             placeholder={['开始日期', '结束日期']}
             style={{ width: 240 }}
-            onChange={(dates, dateStrings) => {
-              if (dates) {
-                setDateRange([dateStrings[0], dateStrings[1]]);
-              } else {
-                setDateRange(null);
-              }
-            }}
+            value={dateRange ? [dayjs(dateRange[0]), dayjs(dateRange[1])] : null}
+            onChange={(_, dates) => update({ dateFrom: dates[0], dateTo: dates[1], search: keyword.trim() })}
           />
           <Button onClick={handleSearch}>查询</Button>
           {can('problems', 'export') && <Button icon={<ExportOutlined />} onClick={handleExport}>导出</Button>}
@@ -228,7 +239,7 @@ export default function ProblemList() {
           total,
           showSizeChanger: true,
           showTotal: (t) => `共 ${t} 条`,
-          onChange: (p, ps) => { setPage(p); setPageSize(ps); },
+          onChange: (p, ps) => { update({ page: p, pageSize: ps }); },
         }}
       />
 
