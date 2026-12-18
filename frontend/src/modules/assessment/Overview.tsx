@@ -27,7 +27,6 @@ export default function Overview() {
         new Date(p.periodEnd) < new Date() &&
         units.some((u: any) => ['pending', 'returned', 'in_progress'].includes(u.workflowStatus)),
       pending: units.filter((u: any) => u.workflowStatus === 'submitted').length,
-      units,
       results: [count('compliant'), count('partial'), count('non_compliant'), count('not_applicable')].join(' / '),
     };
   });
@@ -42,14 +41,6 @@ export default function Overview() {
           ? r.status === 'closed'
           : !!r[metric]),
   );
-  const domains = new Map<string, { total: number; passed: number }>();
-  for (const row of visible)
-    for (const u of row.units) {
-      const d = domains.get(u.controlDomain) || { total: 0, passed: 0 };
-      d.total++;
-      if (u.complianceStatus === 'compliant' && u.workflowStatus === 'reviewed') d.passed++;
-      domains.set(u.controlDomain, d);
-    }
   return (
     <>
       <Typography.Title level={3}>评估概览</Typography.Title>
@@ -124,14 +115,6 @@ export default function Overview() {
           },
         ]}
       />
-      <Card title="控制域分布 · 已复核符合数 / 评估单元数">
-        {[...domains].map(([key, d]) => (
-          <p key={key}>
-            {key}　{d.passed} / {d.total}
-            <Progress percent={Math.round((100 * d.passed) / d.total)} />
-          </p>
-        ))}
-      </Card>
     </>
   );
 }

@@ -25,7 +25,9 @@ test('phase 3 workspace and assessment pages on desktop and mobile', async ({ pa
   await page.getByRole('button',{name:'合规评估',exact:true}).click();
   await expect(page.getByRole('heading',{name:'评估概览'})).toBeVisible();
   await expect(page.getByText('风险与整改',{exact:true})).toHaveCount(0);
-  await expect(page.getByText('控制域分布',{exact:false})).toBeVisible();
+  await expect(page.getByRole('button',{name:/全部项目/})).toBeVisible();
+  await expect(page.getByRole('columnheader',{name:'复核进度'}).first()).toBeVisible();
+  await expect(page.getByText(/控制域分布/)).toHaveCount(0);
   await page.screenshot({path:testInfo.outputPath('assessments.png'),fullPage:true});
   await page.getByText('评估报告',{exact:true}).click();
   await expect(page.getByRole('heading',{name:'评估报告'})).toBeVisible();

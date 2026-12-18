@@ -467,12 +467,6 @@ export default function MainLayout() {
         </Content>
       </div>
 
-      <div style={{
-        position: 'fixed', bottom: 12, left: '50%', transform: 'translateX(-50%)',
-        fontSize: 11, color: 'rgba(0,0,0,0.12)', letterSpacing: '0.02em',
-        pointerEvents: 'none', userSelect: 'none', zIndex: 0,
-      }}>Powered by Deepseek</div>
-
       <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
     </div>
   );
