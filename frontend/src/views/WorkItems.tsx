@@ -30,7 +30,7 @@ export default function WorkItems(props: QueueProps) {
     ...((props.riskOnly ? riskQueues(can).length>0 : canOpenWorkItems(can)) || (!reviews && !approvals && !riskReview) ? [{ key:'tasks', label:props.riskOnly?'风险与整改':'评估与风险', children:<Queues {...props}/> }] : []),
     ...(riskReview ? [{key:'riskReviews',label:'风险审批与复评',children:<RiskReviewQueue/>}] : []),
     ...(approvals ? [{ key:'approvals', label:'待我审批', children:<Requests /> }] : []),
-    ...(reviews ? [{ key:'reviews', label:'产品合规待复核', children:<ReviewQueue /> }] : []),
+    ...(reviews ? [{ key:'reviews', label:'产品档案待复核', children:<ReviewQueue /> }] : []),
   ];
   if (items.length === 1) return items[0].children;
   const active = items.find(i => i.key === params.get('group')) || items[0];
@@ -118,11 +118,11 @@ function Queues({ riskOnly = false, assessmentOnly = false }: { riskOnly?: boole
   const empty = <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={term ? '本分类没有匹配的待办' : '暂无待办'} />;
   const hasLoadedData = available.some((key) => source[key]?.length);
 
-  if (!riskOnly && !enabled) return can('product_dossiers','review') ? <Button onClick={()=>navigate('/product-compliance/review')}>产品合规待复核</Button> : <Empty description="暂无可访问待办"/>;
+  if (!riskOnly && !enabled) return can('product_dossiers','review') ? <Button onClick={()=>navigate('/product-compliance/review')}>产品档案待复核</Button> : <Empty description="暂无可访问待办"/>;
   return (
     <div>
       <Typography.Title level={3} style={{ marginBottom: 4 }}>{riskOnly ? '我的风险待办' : assessmentOnly ? '我的评估' : '我的待办'}</Typography.Title>
-      <Typography.Text type="secondary">{riskOnly ? '查看分配给你的风险确认、整改和验证事项。' : '在各分类中查看需要你处理的风险确认、评估、复核、整改和验证事项。'}</Typography.Text>
+      <Typography.Text type="secondary">{riskOnly ? '查看分配给你的风险确认、整改和验证事项。' : assessmentOnly ? '这里与工作台的待填写、待复核共用同一批评估单元。' : '在各分类中查看需要你处理的风险确认、评估、复核、整改和验证事项。'}</Typography.Text>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 16 }}>
         <Input allowClear prefix={<SearchOutlined />} placeholder={riskOnly ? "搜索编号或标题" : "搜索项目、控制项、资产、编号或标题"}
           aria-label="搜索待办" value={query} onChange={(event) => setQuery(event.target.value)}

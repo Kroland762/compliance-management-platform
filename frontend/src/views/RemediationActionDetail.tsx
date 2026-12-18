@@ -171,7 +171,7 @@ export default function RemediationActionDetail() {
           <Descriptions.Item label="进展说明" span={3}>{action.progressNote || '尚未填写'}</Descriptions.Item>
         </Descriptions>
       </Card>
-      <Card title={`整改证据（${action.evidenceFiles?.length || 0}）`} style={{ marginBottom: 18 }}>
+      <Card extra={can('remediation_actions', 'read') && <Link to="/evidence">证据中心</Link>} title={`整改证据（${action.evidenceFiles?.length || 0}）`} style={{ marginBottom: 18 }}>
         <List
           locale={{ emptyText: '尚未上传整改证据' }}
           dataSource={action.evidenceFiles || []}

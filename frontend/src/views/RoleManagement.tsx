@@ -68,6 +68,7 @@ const SCOPE_LABELS: Record<string, string> = {
 
 export default function RoleManagement() {
   const { message } = App.useApp();
+  const tenant = useAuthStore(s => s.selectedTenant?.name);
   const user = useAuthStore(s => s.user);
   const isAdmin = user?.permissions?.users?.includes('create');
   const [roles, setRoles] = useState<Role[]>([]);
@@ -205,8 +206,7 @@ export default function RoleManagement() {
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 24 }}>
-        <div>
-        </div>
+        <Typography.Text strong>当前租户 · {tenant}</Typography.Text>
         {isAdmin && (
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate} style={{ borderRadius: 10, height: 40 }}>
             新建角色
@@ -233,6 +233,7 @@ export default function RoleManagement() {
         destroyOnClose
         style={{ top: 20 }}
       >
+        <p>当前租户 · {tenant}</p>
         <Form form={form} layout="vertical" style={{ maxHeight: '60vh', overflow: 'auto', paddingRight: 4 }}>
           <Form.Item name="name" label="角色名称" rules={[{ required: true, message: '请输入角色名称' }]}>
             <Input placeholder="例如：只读审计员" />

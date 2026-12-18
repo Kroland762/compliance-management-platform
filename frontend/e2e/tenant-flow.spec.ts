@@ -29,7 +29,7 @@ async function tenantApiAuth(page: any, tenantSlug: string) {
   return { token, selectedTenant };
 }
 
-test('global administrator selects a tenant and completes core control flow', async ({ page }, testInfo) => {
+test('global administrator selects a tenant and completes core control flow', async ({ page, browser }, testInfo) => {
   test.setTimeout(120_000);
   const mutationTenantSlug = process.env.E2E_MUTATION_TENANT_SLUG;
   test.skip(
@@ -247,6 +247,29 @@ test('global administrator selects a tenant and completes core control flow', as
     'X-Tenant-ID': auth.selectedTenant.id,
   };
 
+  const memberPage = await browser.newPage();
+  try {
+    await memberPage.goto('/login');
+    await memberPage.getByPlaceholder('用户名').fill(`e2e_user_${suffix}`);
+    await memberPage.getByPlaceholder('密码').fill('E2eUserChanged1234!');
+    await memberPage.getByPlaceholder('验证码').fill('0000');
+    await memberPage.locator('button[type="submit"]').click();
+    await expect(memberPage).not.toHaveURL(/\/login$/);
+    let selected = '';
+    for (const entry of ['/work-items?tab=fill', '/assessments/mine?tab=fill']) {
+      await memberPage.goto(entry);
+      const result = memberPage.waitForResponse(r => r.url().includes('/tasks/' + taskId + '/evaluations?'));
+      await memberPage.getByRole('button', {name:'去填写'}).first().click();
+      const items = (await (await result).json()).data.items;
+      expect(items).toHaveLength(1);
+      if (selected) expect(items[0].id).toBe(selected);
+      selected = items[0].id;
+      await expect(memberPage.getByRole('link',{name:/证据中心/})).toBeVisible();
+    }
+  } finally {
+    await memberPage.close();
+  }
+
   const answeredEvaluations = [];
   for (const evaluation of evaluations) {
     const answerResponse = await page.request.put(
@@ -275,6 +298,12 @@ test('global administrator selects a tenant and completes core control flow', as
   });
   expect(evidenceResponse.status()).toBe(201);
   const evidenceId = (await evidenceResponse.json()).data.id;
+
+  await page.goto('/evidence');
+  const linked = page.waitForResponse(r => r.url().includes('/tasks/' + taskId + '/evaluations?'));
+  await page.getByRole('row').filter({hasText:'evidence.pdf'}).first().getByRole('link',{name:'评估单元'}).click();
+  const linkedItems = (await (await linked).json()).data.items;
+  expect(linkedItems.map((item:any) => item.id)).toEqual([evaluations[0].id]);
 
   const downloadResponse = await page.request.get(`${apiBase}/api/evidence/${evidenceId}/download`, {
     headers: userHeaders,

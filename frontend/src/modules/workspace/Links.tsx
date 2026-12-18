@@ -42,6 +42,9 @@ export function Links({ type, id, title }: { type: string; id: string; title?: s
     const form = new URL(path, location.origin);
     form.searchParams.set('source', type);
     form.searchParams.set('sourceId', id);
+    if (location.pathname === '/account-audit/problems' && type === 'problem') {
+      form.searchParams.set('problemFilters', location.search);
+    }
     location.assign(form.href);
   };
   return (

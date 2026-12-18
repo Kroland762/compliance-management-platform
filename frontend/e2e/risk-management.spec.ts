@@ -53,6 +53,14 @@ test('risk navigation, scoped dashboard, register drill-down and legacy bookmark
   await expect(page.locator('.ant-menu-inline-collapsed')).toBeVisible();
   await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
   await page.screenshot({ path: testInfo.outputPath('risk-mobile.png'), fullPage: true });
+  await page.getByRole('button', { name:'打开全部菜单' }).click();
+  const drawer = page.getByRole('dialog');
+  for (const entry of ['风险台账','整改行动','角色管理','产品档案待复核']) {
+    await expect(drawer.getByRole('button', {name:entry})).toBeVisible();
+  }
+  await drawer.getByRole('button',{name:'风险台账'}).click();
+  await expect(page).toHaveURL(/risk-management\/risks$/);
+  await page.goBack();
   await page.setViewportSize({ width: 1440, height: 920 });
   const list = page.waitForResponse(r => r.url().includes('/api/risks?'));
   await link.click();

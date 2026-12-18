@@ -1,3 +1,4 @@
+import { useAuthStore } from '../../store/auth';
 import { useState } from 'react';
 import { Button, Space, Table, Typography, message } from 'antd';
 import { Link } from 'react-router-dom';
@@ -22,6 +23,7 @@ export async function download(url: string, name: string, preview = false) {
   }
 }
 export default function EvidenceCenter() {
+  const can = useAuthStore(s => s.hasPermission);
   const page = usePage('/evidence');
   const [preview, setPreview] = useState<any>(null);
   return (
@@ -41,8 +43,8 @@ export default function EvidenceCenter() {
           {
             title: '来源',
             render: (_, f: any) =>
-              f.taskId ? (
-                <Link to={'/assessments/' + f.taskId + '/workbench?itemId=' + f.questionItemId}>评估单元</Link>
+              f.taskId && !can('evaluations', 'read') ? '评估单元（无查看权限）' : f.taskId ? (
+                <Link to={'/assessments/' + f.taskId + '/workbench?worklist=all&filters=' + encodeURIComponent(JSON.stringify({itemId:f.questionItemId}))}>评估单元</Link>
               ) : (
                 <Link to={'/remediation-actions/' + f.remediationActionId}>整改行动</Link>
               ),

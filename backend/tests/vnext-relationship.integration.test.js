@@ -267,6 +267,8 @@ describeIntegration('vNext assessment, risk and remediation relationship graph',
       expect(await EvaluationAsset.count({ where: { taskId: sheetTask.id } })).toBe(6);
       const listed = await evaluationService.list(sheetTask.id, { page: 1, pageSize: 100 }, requestUser);
       expect(listed.items.every((item) => item.assets.length === 3)).toBe(true);
+      const targeted = await evaluationService.list(sheetTask.id, {filters:JSON.stringify({itemId:rows[0].id})}, requestUser);
+      expect(targeted.items.map(item => item.id)).toEqual([rows[0].id]);
       expect(await evaluationService.history(rows[0].id, requestUser)).toEqual([]);
 
       const firstAnswered = await evaluationService.answer(rows[0].id, '共享回答草稿', rows[0].lockVersion, requestUser);

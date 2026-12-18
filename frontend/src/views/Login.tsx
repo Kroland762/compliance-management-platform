@@ -50,7 +50,6 @@ export default function Login() {
     setLoading(true);
     try {
       const status = await login(username, password, captchaId, captchaCode);
-      message.success('登录成功');
       const requestedPath = typeof location.state?.from === 'string' && location.state.from.startsWith('/')
         ? location.state.from
         : null;

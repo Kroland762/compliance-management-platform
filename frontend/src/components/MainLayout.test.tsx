@@ -100,8 +100,8 @@ describe('MainLayout platform mode', () => {
     );
     expect(await screen.findByRole('button', { name: '产品合规' })).toBeInTheDocument();
     expect(screen.getByText('产品台账')).toBeInTheDocument();
-    expect(screen.getByText('待复核')).toBeInTheDocument();
-    expect(screen.getByText('配置管理')).toBeInTheDocument();
+    expect(screen.getByText('产品档案待复核')).toBeInTheDocument();
+    expect(screen.getByText('产品类型与问卷配置')).toBeInTheDocument();
     expect(screen.getByText('产品内容')).toBeInTheDocument();
   });
 

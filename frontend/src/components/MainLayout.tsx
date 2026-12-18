@@ -1,7 +1,7 @@
 import { PolicyProvider } from '../modules/assessment/Governance';
 import { riskMenu, riskQueues } from '../modules/risk-management/navigation';
 import { canOpenWorkItems } from '../utils/workItems';
-import { Alert, Button, Badge, Typography, Dropdown, Space, Avatar, Popover, List, Tag, Menu, Layout, Select, message, Spin } from 'antd';
+import { Drawer, Alert, Button, Badge, Typography, Dropdown, Space, Avatar, Popover, List, Tag, Menu, Layout, Select, message, Spin } from 'antd';
 import {
   DashboardOutlined, FileTextOutlined, UserOutlined,
   AuditOutlined, FormOutlined, WarningOutlined,
@@ -35,6 +35,8 @@ export default function MainLayout() {
   const clearContext = useAuthStore((s) => s.clearContext);
   const isPlatformMode = Boolean(user?.isGlobalAdmin && !selectedTenant);
   useIdleTimeout(isPlatformMode ? null : selectedTenant?.id);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -48,7 +50,15 @@ export default function MainLayout() {
     ...contexts.map((tenant) => ({ label: tenant.name, value: tenant.id })),
   ];
 
-  const handleTenantChange = async (tenantId: string) => {
+  const handleTenantChange = async (id: string) => {
+    setSwitching(true);
+    setMenuOpen(false);
+    setProfileOpen(false);
+    setNotifOpen(false);
+    try { await changeTenant(id); } finally { setSwitching(false); }
+  };
+
+  const changeTenant = async (tenantId: string) => {
     if (tenantId === '__control__') {
       try {
         await clearContext();
@@ -161,10 +171,10 @@ export default function MainLayout() {
       { key: '/product-compliance/products', icon: <AppstoreOutlined />, label: '产品台账' },
     ] : []),
     ...(can('product_dossiers', 'review') ? [
-      { key: '/product-compliance/review', icon: <AuditOutlined />, label: '待复核' },
+      { key: '/product-compliance/review', icon: <AuditOutlined />, label: '产品档案待复核' },
     ] : []),
     ...(can('product_compliance_config', 'read') ? [
-      { key: '/product-compliance/config', icon: <ToolOutlined />, label: '配置管理' },
+      { key: '/product-compliance/config', icon: <ToolOutlined />, label: '产品类型与问卷配置' },
     ] : []),
   ];
 
@@ -281,6 +291,16 @@ export default function MainLayout() {
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', background: '#F5F5F7' }}>
+      <Drawer placement="left" width="min(320px, 90vw)" title={selectedTenant?.name || '平台管理'}
+        open={isCompact && menuOpen} onClose={() => setMenuOpen(false)}>
+        {(isPlatformMode ? [{label:'平台管理',items:platformMenuItems}] : modules).map(group =>
+          <section key={group.label} style={{ marginBottom: 16 }}>
+            <Text strong>{group.label}</Text>
+            {group.items.map(item => item.key && <Button key={item.key} block
+              type={item.key === activeSideKey ? 'primary' : 'text'} style={{ justifyContent:'flex-start', height:44 }}
+              onClick={() => { setMenuOpen(false); navigate(item.key); }}>{item.label}</Button>)}
+          </section>)}
+      </Drawer>
       {/* Top Header */}
       <div className="app-header" style={{
         position: 'sticky', top: 0, zIndex: 100,
@@ -298,9 +318,10 @@ export default function MainLayout() {
           borderRight: '0.5px solid rgba(0,0,0,0.06)', boxSizing: 'border-box',
           cursor: effectiveCollapsed && !isCompact ? 'pointer' : 'default', transition: 'all 0.2s', overflow: 'hidden',
         }} onClick={effectiveCollapsed && !isCompact ? () => setCollapsed(false) : undefined}>
+          {isCompact ? <Button type="text" aria-label="打开全部菜单" onClick={() => setMenuOpen(true)}>☰ 菜单</Button> :
           <Text strong style={{ fontSize: 15, letterSpacing: '-0.02em', whiteSpace: 'nowrap', color: '#1D1D1F' }}>
             {effectiveCollapsed ? '合规' : '合规管理平台'}
-          </Text>
+          </Text>}
           {!effectiveCollapsed && (
             <Button type="text" icon={<MenuFoldOutlined />}
               onClick={(e) => { e.stopPropagation(); setCollapsed(!collapsed); }}
@@ -321,6 +342,7 @@ export default function MainLayout() {
               <Select
                 aria-label="选择租户"
                 placeholder="选择租户"
+                disabled={switching}
                 value={selectedTenant?.id || (user?.isGlobalAdmin ? '__control__' : undefined)}
                 options={tenantOptions}
                 onChange={handleTenantChange}
@@ -438,7 +460,10 @@ export default function MainLayout() {
             minHeight: 'calc(100vh - 52px)',
           }}
         >
-          {isPlatformMode ? <Outlet/> : <PolicyProvider key={selectedTenant?.id}><Outlet/></PolicyProvider>}
+          {active?.label === '账户审计' && activeSideKey !== '/account-audit/dashboard' && <nav aria-label="当前位置" style={{marginBottom:12}}>
+            账户审计 / {accountAuditMenuItems.find(i => i.key === activeSideKey)?.label || '详情'}
+          </nav>}
+          {switching ? <Spin /> : isPlatformMode ? <Outlet/> : <PolicyProvider key={selectedTenant?.id}><Outlet/></PolicyProvider>}
         </Content>
       </div>
 

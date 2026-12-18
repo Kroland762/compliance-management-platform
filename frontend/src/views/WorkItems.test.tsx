@@ -58,7 +58,7 @@ describe('WorkItems', () => {
     expect(url.pathname).toBe('/assessments/project/workbench');
     expect(url.searchParams.get('worklist')).toBe('all');
     expect(JSON.parse(url.searchParams.get('filters')!)).toEqual({
-      sequenceNumber: 'A.1', workflowStatuses: ['submitted'],
+      itemId: 'e1', sequenceNumber: 'A.1', workflowStatuses: ['submitted'],
     });
     expect(apiClient.get).toHaveBeenCalledTimes(1);
   });

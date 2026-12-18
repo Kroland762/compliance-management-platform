@@ -26,6 +26,7 @@ export function evaluationUrl(item: any, review = false) {
   const params = new URLSearchParams({
     worklist: review ? 'all' : 'mine',
     filters: JSON.stringify({
+      itemId: item.id,
       sequenceNumber: item.sequenceNumber,
       ...(review && { workflowStatuses: ['submitted'] }),
     }),

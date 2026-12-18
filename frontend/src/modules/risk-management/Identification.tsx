@@ -48,6 +48,7 @@ export default function Identification() {
 }
 function Sources({ source, all, toggle }: { source: string; all: boolean; toggle: () => void }) {
   const can = useAuthStore((s) => s.hasPermission);
+  const [params] = useSearchParams();
   const page = usePage('/risks/identification', { source, all });
   const finding = source === 'finding';
   return (
@@ -108,7 +109,7 @@ function Sources({ source, all, toggle }: { source: string; all: boolean; toggle
                   '—'
                 )
               ) : can('risks', 'create') ? (
-                <Link to={'/risk-management/risks/new?source=' + source + '&sourceId=' + row.id}>
+                <Link state={{ identificationQuery: params.toString() }} to={'/risk-management/risks/new?source=' + source + '&sourceId=' + row.id}>
                   {row.risks.length ? '核对并新增' : '登记风险'}
                 </Link>
               ) : (

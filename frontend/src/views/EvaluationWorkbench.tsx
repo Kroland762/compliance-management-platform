@@ -28,7 +28,7 @@ import {
   Upload,
 } from 'antd';
 import { ClearOutlined, FileSearchOutlined, FilterOutlined, HistoryOutlined, SaveOutlined, SearchOutlined, SplitCellsOutlined, SyncOutlined, UploadOutlined } from '@ant-design/icons';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import apiClient from '../api/client';
 import FilePreviewModal, { type PreviewableEvidenceFile } from '../components/FilePreviewModal';
 import { useAuthStore } from '../store/auth';
@@ -275,6 +275,7 @@ export default function EvaluationWorkbench() {
   const initialPageSize = [20, 50, 100].includes(Number(searchParams.get('pageSize'))) ? Number(searchParams.get('pageSize')) : 20;
   const initialFilters = compactEvaluationFilters({
     ...parseEvaluationFilters(searchParams.get('filters')),
+    ...(searchParams.get('itemId') ? { itemId: searchParams.get('itemId')! } : {}),
     ...(supportsWorklist ? { mine: undefined } : {}),
   });
   const initialQuery = searchParams.get('q') || '';
@@ -1125,6 +1126,7 @@ export default function EvaluationWorkbench() {
 
   const dynamicLabels = new Map(columnSchema.map((column) => [column.key, column.label]));
   const activeFilterTags: Array<{ key: string; label: string; clear: () => void }> = [];
+  if (filterDraft.itemId) activeFilterTags.push({ key: 'itemId', label: '指定评估单元', clear: () => updateFilters({ ...filterDraftRef.current, itemId: undefined }) });
   if (queryDraft) activeFilterTags.push({ key: 'q', label: `关键词：${queryDraft}`, clear: () => {
     queryDraftRef.current = ''; setQueryDraft(''); queueFilterApply('', filterDraftRef.current, 300);
   } });
@@ -1177,6 +1179,7 @@ export default function EvaluationWorkbench() {
       <div className="evaluation-workbench-heading-copy">
         <Typography.Title level={3} style={{ margin: 0 }}>{task?.name || '评估表'}</Typography.Title>
         <Typography.Text type="secondary" className="evaluation-workbench-intro">
+          {can('tasks', 'read') && <Link to="/evidence">证据中心 · </Link>}
           个人草稿仅自己可恢复，点击提交后进入复核；每行可关联多个资产，历史回答和证据仅作为参考。
           {dirtyItemIds.size > 0 && <Typography.Text type="warning"> 当前有 {dirtyItemIds.size} 行未提交。</Typography.Text>}
           {Object.keys(reviewDrafts).length > 0 && <Typography.Text type="warning"> 当前有 {Object.keys(reviewDrafts).length} 行复核结论未提交。</Typography.Text>}

@@ -3,7 +3,7 @@ import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { Alert, Button, Card, Checkbox, DatePicker, Form, Input, Select, Space, Spin, Typography, message } from 'antd';
 import dayjs from 'dayjs';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useSearchParams, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams, useNavigate, useParams } from 'react-router-dom';
 import { riskApi } from '../api/risks';
 import { DepartmentSelect, LookupSelect, PersonnelSelect } from '../components/lookups';
 import { RISK_DISCOVERY_SOURCE, RISK_LEVEL, TREATMENT_STRATEGY } from '../constants/status';
@@ -24,6 +24,12 @@ export default function RiskForm({ assignmentOnly = false }: { assignmentOnly?: 
 
 function RiskEditor({assignmentOnly,source,sourceId}:{assignmentOnly:boolean;source:string|null;sourceId:string|null}){
   const { id } = useParams();
+  const [query] = useSearchParams();
+  const { state } = useLocation();
+  const identificationReturn = typeof state?.identificationQuery === 'string'
+    ? '/risk-management/identification?' + state.identificationQuery : undefined;
+  const accountReturn = source === 'problem' && query.has('problemFilters')
+    ? '/account-audit/problems?' + new URLSearchParams(query.get('problemFilters') || '') : undefined;
   const linked=source!==null||sourceId!==null;
   const [context,setContext]=useState<any>();
   const [additional,ack]=useState(false);
@@ -180,7 +186,7 @@ function RiskEditor({assignmentOnly,source,sourceId}:{assignmentOnly:boolean;sou
             </>}
           </Form.List>
         </Card>
-        <Space><Button type="primary" htmlType="submit" loading={saving}>{editing ? '保存修改' : '创建风险'}</Button><Button onClick={() => navigate(editing ? `/risks/${id}` : '/governance')}>取消</Button></Space>
+        <Space><Button type="primary" htmlType="submit" loading={saving}>{editing ? '保存修改' : '创建风险'}</Button><Button onClick={() => navigate(editing ? `/risks/${id}` : accountReturn || identificationReturn || '/governance')}>取消</Button></Space>
       </Form>}
       {editing && manual && <Card title="独立审核人" style={{ marginTop: 16 }}>
         <Typography.Paragraph>当前审核人：{risk.reviewer?.displayName || '—'}</Typography.Paragraph>

@@ -276,6 +276,7 @@ class EvaluationService {
       { controlPoint: { [Op.iLike]: `%${q}%` } },
       sqlWhere(fn('jsonb_extract_path_text', col('templateDataSnapshot'), 'extraData', '检查内容'), { [Op.iLike]: `%${q}%` }),
     ] });
+    if (filters.itemId) clauses.push({ id: filters.itemId });
     if (filters.sequenceNumber) clauses.push({ sequenceNumber: filters.sequenceNumber });
     if (filters.controlPoint) clauses.push({ controlPoint: { [Op.iLike]: `%${filters.controlPoint}%` } });
     if (filters.controlDomains?.length) clauses.push({ controlDomain: { [Op.in]: filters.controlDomains } });

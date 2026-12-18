@@ -32,6 +32,7 @@ export interface EvaluationFilters {
   answer?: AnswerFilter;
   evidence?: PresenceFilter;
   history?: PresenceFilter;
+  itemId?: string;
   sequenceNumber?: string;
   controlPoint?: string;
   columns?: Record<string, DynamicEvaluationFilter>;
@@ -81,7 +82,10 @@ export function parseEvaluationQuery(query: Record<string, unknown>): { q?: stri
   catch { fail('filters 不是有效的 JSON'); }
   if (!raw || Array.isArray(raw) || typeof raw !== 'object') fail('filters 必须是对象');
 
+  if (raw.itemId !== undefined && (typeof raw.itemId !== 'string' ||
+    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(raw.itemId))) fail('评估单元编号无效');
   const filters: EvaluationFilters = {
+    itemId: raw.itemId,
     assetIds: values(raw.assetIds, '关联资产'),
     controlDomains: values(raw.controlDomains, '控制域'),
     workflowStatuses: enumValues(raw.workflowStatuses, Object.values(EvaluationWorkflowStatus), '流程状态'),

@@ -260,6 +260,7 @@ export default function UserManagement() {
 
   return (
     <div>
+      <p>当前租户 · {selectedTenant?.name}</p>
       <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
         <Input
           allowClear
@@ -287,6 +288,7 @@ export default function UserManagement() {
         cancelText="取消"
         width={640}
       >
+        <p>当前租户 · {selectedTenant?.name}</p>
         <Form form={form} layout="vertical" onFinish={save}>
           {!editing && (
             <Form.Item name="username" label="登录用户名" rules={[{ required: true }, { min: 3 }]}>
@@ -340,6 +342,7 @@ export default function UserManagement() {
         okText="生成邀请链接"
         cancelText="取消"
       >
+        <p>当前租户 · {selectedTenant?.name}</p>
         <Form form={inviteForm} layout="vertical" onFinish={createInvitation}>
           <Form.Item name="targetUsername" label="已有用户名" rules={[{ required: true }]}>
             <Input placeholder="输入对方现有登录用户名" />
